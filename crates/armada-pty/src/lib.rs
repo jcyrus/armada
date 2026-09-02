@@ -34,6 +34,7 @@ mod error;
 mod grid;
 mod proc;
 mod ring;
+mod shared;
 mod sink;
 mod vessel;
 
@@ -41,6 +42,7 @@ pub use error::{Result, VesselError};
 pub use grid::{DEFAULT_SCROLLBACK, Grid};
 pub use proc::is_alive;
 pub use ring::{DEFAULT_CAPACITY, RingBuffer};
+pub use shared::{GridSink, SharedGrid};
 pub use sink::{NullSink, OutputSink};
 pub use vessel::{Vessel, VesselSpec};
 
