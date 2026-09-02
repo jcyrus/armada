@@ -33,3 +33,10 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Test
         run: cargo test --workspace --all-targets --all-features
+
+      # The parse path runs inline on the PTY reader thread, so a parser
+      # regression does not look like a slow benchmark — it looks like agents
+      # hanging under load. The floor is only meaningful in release: a debug
+      # build parses roughly 15x slower.
+      - name: Parser throughput floor
+        run: cargo test --release -p armada-pty --test throughput -- --ignored --nocapture
