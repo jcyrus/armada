@@ -15,3 +15,9 @@ vt100 = { workspace = true }
 rustix = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+
+# The codec round-trip test stands a bare vt100 parser up as the "client" side,
+# which is exactly what a real client is. Integration tests are separate crates,
+# so it needs its own declaration here.
+[dev-dependencies]
+vt100 = { workspace = true }

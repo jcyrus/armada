@@ -31,15 +31,17 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod grid;
 mod proc;
 mod ring;
 mod sink;
 mod vessel;
 
 pub use error::{Result, VesselError};
+pub use grid::{DEFAULT_SCROLLBACK, Grid};
 pub use proc::is_alive;
 pub use ring::{DEFAULT_CAPACITY, RingBuffer};
 pub use sink::{NullSink, OutputSink};
 pub use vessel::{Vessel, VesselSpec};
 
-pub use armada_core::{ExitReason, Geometry, VesselId};
+pub use armada_core::{ExitReason, FrameKind, Geometry, TermFrame, VesselId};
