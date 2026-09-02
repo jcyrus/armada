@@ -46,6 +46,16 @@ cargo build --release
 cargo test --workspace
 ```
 
+Run a single vessel and mirror it to your terminal — the M0 development harness:
+
+```bash
+cargo run -p armada-run -- vim      # or: top, claude, sh
+```
+
+It renders through the keyframe/delta codec rather than piping the PTY straight
+to stdout, so it doubles as an end-to-end check that the frame stream can drive
+a real terminal. `Ctrl-]` quits, terminating the vessel and its process group.
+
 ## License
 
 Dual-licensed under either of

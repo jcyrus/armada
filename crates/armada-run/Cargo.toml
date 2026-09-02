@@ -1,0 +1,13 @@
+[package]
+name = "armada-run"
+description = "Run a single Armada vessel and mirror it to this terminal. A development harness for the M0 vessel core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+armada-pty = { path = "../armada-pty" }
+crossterm = "0.29.0"

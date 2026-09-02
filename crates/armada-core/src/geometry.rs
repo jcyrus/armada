@@ -20,15 +20,42 @@ impl Geometry {
         rows: 40,
     };
 
-    /// Build a geometry, clamping each axis to at least 1.
+    /// The smallest value either axis may take.
     ///
-    /// A zero-sized terminal is never meaningful and every caller would have to
+    /// Two, not one, because `vt100` 0.16 panics with an arithmetic overflow on
+    /// any grid with an axis below two — verified: 1×1, 1×2 and 2×1 all panic,
+    /// 2×2 is fine. That panic would land on the PTY reader thread and silently
+    /// end all parsing for the vessel, so it has to be impossible to reach.
+    ///
+    /// The clamp lives here rather than inside the emulator deliberately. If
+    /// the grid clamped on its own, a vessel asked for 1×40 would keep 1×40
+    /// while its grid held 2×40, and the two would disagree about geometry —
+    /// precisely the divergence `Vessel::resize` goes to some trouble to
+    /// prevent. One authoritative minimum, applied once.
+    pub const MIN_AXIS: u16 = 2;
+
+    /// Build a geometry, clamping each axis to at least [`MIN_AXIS`](Self::MIN_AXIS).
+    ///
+    /// A degenerate terminal is never meaningful and every caller would have to
     /// clamp anyway, so this does it once here rather than returning a `Result`
     /// that would be `.unwrap()`ed at every call site.
+    ///
+    /// Note that a `0` usually means "size unknown" rather than "very small" —
+    /// `crossterm::terminal::size()` reports `(0, 0)` when stdout is not a
+    /// terminal. Callers who can tell the difference should substitute a
+    /// sensible default instead of relying on this clamp.
     pub const fn new(cols: u16, rows: u16) -> Self {
         Self {
-            cols: if cols == 0 { 1 } else { cols },
-            rows: if rows == 0 { 1 } else { rows },
+            cols: if cols < Self::MIN_AXIS {
+                Self::MIN_AXIS
+            } else {
+                cols
+            },
+            rows: if rows < Self::MIN_AXIS {
+                Self::MIN_AXIS
+            } else {
+                rows
+            },
         }
     }
 
@@ -55,10 +82,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn zero_axes_are_clamped_to_one() {
-        assert_eq!(Geometry::new(0, 0), Geometry { cols: 1, rows: 1 });
-        assert_eq!(Geometry::new(0, 24), Geometry { cols: 1, rows: 24 });
-        assert_eq!(Geometry::new(80, 0), Geometry { cols: 80, rows: 1 });
+    fn degenerate_axes_are_clamped_to_the_minimum() {
+        // Below MIN_AXIS the terminal emulator panics, and that panic would
+        // happen on the reader thread. It must be unreachable.
+        assert_eq!(Geometry::new(0, 0), Geometry { cols: 2, rows: 2 });
+        assert_eq!(Geometry::new(1, 1), Geometry { cols: 2, rows: 2 });
+        assert_eq!(Geometry::new(0, 24), Geometry { cols: 2, rows: 24 });
+        assert_eq!(Geometry::new(80, 1), Geometry { cols: 80, rows: 2 });
+    }
+
+    #[test]
+    fn the_minimum_is_at_least_two_on_both_axes() {
+        let g = Geometry::new(0, 0);
+        assert!(g.cols >= Geometry::MIN_AXIS && g.rows >= Geometry::MIN_AXIS);
     }
 
     #[test]

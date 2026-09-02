@@ -280,6 +280,31 @@ mod tests {
     }
 
     #[test]
+    fn a_degenerate_geometry_does_not_panic_the_parser() {
+        // vt100 0.16 panics with an arithmetic overflow below 2x2. Geometry
+        // clamps so this should be unreachable — but the PTY reader thread is
+        // the worst imaginable place to find out that it is not, since the
+        // panic would silently end parsing for the vessel.
+        for (cols, rows) in [(0, 0), (1, 1), (1, 2), (2, 1), (2, 2), (3, 2)] {
+            let mut g = Grid::with_scrollback(Geometry::new(cols, rows), 10);
+            g.process(b"ARMADA\r\nthis line wraps around and around\r\n");
+            g.process("wide \u{4f60}\u{597d} \u{1f680} and an emoji\r\n".as_bytes());
+            g.process(b"\x1b[5;20Hout of range cursor move");
+            let _ = g.keyframe();
+            let _ = g.next_frame();
+        }
+    }
+
+    #[test]
+    fn resizing_down_to_a_degenerate_geometry_does_not_panic() {
+        let mut g = Grid::with_scrollback(Geometry::new(80, 24), 50);
+        g.process(b"some content that is wider than two columns\r\n");
+        g.resize(Geometry::new(0, 0));
+        g.process(b"more content after shrinking\r\n");
+        let _ = g.keyframe();
+    }
+
+    #[test]
     fn keyframe_advances_the_sequence() {
         let mut g = grid();
         assert_eq!(g.seq(), 0);

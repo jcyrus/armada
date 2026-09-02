@@ -58,7 +58,7 @@ fn repaint_corpus() -> Vec<u8> {
     ];
     let mut rng = Rng(0x2026_0902_A11A_DA00);
     let mut out = Vec::with_capacity(CORPUS_BYTES + 4096);
-    let spinner = [b'|', b'/', b'-', b'\\'];
+    let spinner = b"|/-\\";
     let height = 12;
     let mut frame = 0usize;
 
