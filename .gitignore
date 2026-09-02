@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+*.pdb
+
+# Benchmark corpora are generated, never committed (they are ~16MB each).
+/crates/armada-pty/benches/corpora/
+*.ans
+
+.DS_Store

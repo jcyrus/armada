@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/armada-core", "crates/armada-pty"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/jcyrus/armada"
+authors = ["Cyrus Espiritu"]
+
+[workspace.dependencies]
+armada-core = { path = "crates/armada-core" }
+
+# vt100 0.16 pinned deliberately: the S0 spike measured it 13-28% faster than
+# 0.15 across every corpus. See docs/adr/S0 notes before changing.
+vt100 = "0.16"
+portable-pty = "0.9"
+rustix = { version = "1", features = ["process"] }
+thiserror = "2"
+tracing = "0.1"
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

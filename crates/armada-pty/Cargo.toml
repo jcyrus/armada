@@ -1,0 +1,17 @@
+[package]
+name = "armada-pty"
+description = "PTY vessel management for Armada: spawn, lossless terminal emulation, frame codec, process-group lifecycle."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+armada-core = { workspace = true }
+portable-pty = { workspace = true }
+vt100 = { workspace = true }
+rustix = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }

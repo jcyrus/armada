@@ -1,0 +1,60 @@
+# Armada
+
+A local-first supervisor for concurrent AI coding agents.
+
+Armada runs your agent sessions — *vessels* — as supervised PTY processes, streams what they
+are doing in real time, tracks the files they touch, and stops them at *gates*: the operations
+you want to approve yourself before they happen.
+
+> **Status: pre-alpha.** Milestone M0 is in progress. Nothing here is usable yet.
+
+## What it is
+
+- **`armadad`** — a low-overhead Rust daemon that owns the vessels, maintains a terminal
+  emulator per session, and brokers approval gates.
+- **`armada`** — a keyboard-first ratatui cockpit for local orchestration, live output, PTY
+  takeover, and in-terminal diff review.
+- **A companion PWA** — served by the daemon over Tailscale, for triaging and approving from
+  your phone while the agents keep working.
+
+## Gates, honestly
+
+Gates are **cooperative**. They work through Claude Code's `PreToolUse` hooks and an MCP proxy,
+which is enough to genuinely block a destructive `bash` command, a `git push`, or a schema
+migration before it runs.
+
+They are **not a sandbox**. An adversarial or badly confused agent could route around them.
+Armada therefore declares a *fidelity* level per vessel and shows it in the UI — a vessel whose
+gates are merely advisory never looks like one where they are enforced. Presenting a guess as a
+guarantee is the one thing this project will not do.
+
+Real enforcement (`sandbox-exec`, Landlock + seccomp) is a later conversation.
+
+## Supported agents
+
+| Agent | Fidelity |
+|---|---|
+| Claude Code | Enforcing — real gates via hooks, real tool telemetry |
+| Any other PTY process | Observe-only — live output, attach, kill, file diffs; no gates |
+
+## Building
+
+Requires Rust 1.85+ (edition 2024).
+
+```bash
+cargo build --release
+cargo test --workspace
+```
+
+## License
+
+Dual-licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
+this work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without
+any additional terms or conditions.
