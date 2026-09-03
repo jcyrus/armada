@@ -39,6 +39,18 @@ impl VesselRegistry {
         Ok((id, grid))
     }
 
+    /// Take ownership of a vessel that was spawned elsewhere.
+    ///
+    /// Callers who need to configure a vessel beyond what [`spawn`](Self::spawn)
+    /// offers — attaching adapter state, holding on to the grid — build it
+    /// themselves and hand it over here, so ownership still ends up in one
+    /// place.
+    pub fn adopt(&mut self, vessel: Vessel) -> VesselId {
+        let id = vessel.id().clone();
+        self.vessels.insert(id.clone(), vessel);
+        id
+    }
+
     pub fn get(&self, id: &VesselId) -> Option<&Vessel> {
         self.vessels.get(id)
     }

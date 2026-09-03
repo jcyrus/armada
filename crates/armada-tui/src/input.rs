@@ -1,0 +1,335 @@
+use std::io::Read;
+use std::sync::mpsc::{self, Receiver};
+
+/// A keystroke, decoded far enough for the cockpit's own bindings.
+///
+/// Deliberately incomplete. The cockpit only needs to recognise the keys it
+/// binds; everything else is passed through to the vessel verbatim, which is
+/// why the raw bytes travel alongside the decoded form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Ctrl(char),
+    Enter,
+    Tab,
+    BackTab,
+    Backspace,
+    Esc,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    /// A recognised sequence we have no name for. Carries its bytes so it can
+    /// still be forwarded.
+    Other,
+}
+
+/// One keystroke: what it means, and the bytes it arrived as.
+///
+/// Both halves matter. The cockpit dispatches on `key`; attach mode forwards
+/// `bytes` untouched, because re-encoding a decoded keystroke back into a byte
+/// sequence loses exactly the things a terminal application cares about —
+/// modified function keys, bracketed paste, mouse reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Input {
+    pub key: Key,
+    pub bytes: Vec<u8>,
+}
+
+/// Turns a byte stream into keystrokes, holding back incomplete sequences.
+///
+/// A read can land in the middle of an escape sequence or a multi-byte
+/// character; both are held until the rest arrives rather than being decoded
+/// wrongly.
+#[derive(Debug, Default)]
+pub struct KeyDecoder {
+    buf: Vec<u8>,
+}
+
+impl KeyDecoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<Input> {
+        self.buf.extend_from_slice(bytes);
+        let mut out = Vec::new();
+
+        while !self.buf.is_empty() {
+            match self.decode_one() {
+                Some(n) => {
+                    let raw: Vec<u8> = self.buf.drain(..n).collect();
+                    let key = classify(&raw);
+                    out.push(Input { key, bytes: raw });
+                }
+                // Incomplete: wait for more bytes.
+                None => break,
+            }
+        }
+        out
+    }
+
+    /// How many bytes the next keystroke occupies, or `None` if incomplete.
+    fn decode_one(&self) -> Option<usize> {
+        let b = *self.buf.first()?;
+
+        if b != 0x1b {
+            // A UTF-8 scalar may span up to four bytes.
+            let width = utf8_width(b);
+            return if self.buf.len() >= width {
+                Some(width)
+            } else {
+                None
+            };
+        }
+
+        // ESC alone is Esc; ESC + more is a sequence. We cannot tell them apart
+        // from bytes alone — a real terminal distinguishes them by timing — so a
+        // lone ESC is only reported once something follows it or the caller
+        // flushes. Treating a bare trailing ESC as Esc immediately would break
+        // every arrow key, which is the far more common case.
+        if self.buf.len() == 1 {
+            return None;
+        }
+
+        match self.buf[1] {
+            b'[' | b'O' => {
+                // CSI/SS3: parameters, then a final byte in @..~.
+                for (i, c) in self.buf.iter().enumerate().skip(2) {
+                    if (0x40..=0x7e).contains(c) {
+                        return Some(i + 1);
+                    }
+                }
+                None
+            }
+            // ESC followed by an ordinary byte: Alt-<key>, forwarded as-is.
+            _ => Some(2),
+        }
+    }
+
+    /// Report a lone trailing ESC as `Esc`.
+    ///
+    /// Called when input has gone quiet, which is the only way to distinguish a
+    /// pressed Escape key from the start of an unfinished sequence.
+    pub fn flush_pending_escape(&mut self) -> Option<Input> {
+        if self.buf.as_slice() == [0x1b] {
+            self.buf.clear();
+            return Some(Input {
+                key: Key::Esc,
+                bytes: vec![0x1b],
+            });
+        }
+        None
+    }
+
+    pub fn is_pending(&self) -> bool {
+        !self.buf.is_empty()
+    }
+}
+
+fn utf8_width(first: u8) -> usize {
+    match first {
+        0x00..=0x7f => 1,
+        0xc0..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf7 => 4,
+        // A stray continuation byte: consume it rather than stalling forever.
+        _ => 1,
+    }
+}
+
+fn classify(raw: &[u8]) -> Key {
+    match raw {
+        [0x1b] => Key::Esc,
+        [0x0d] | [0x0a] => Key::Enter,
+        [0x09] => Key::Tab,
+        [0x7f] | [0x08] => Key::Backspace,
+        [0x1b, b'[', b'A'] => Key::Up,
+        [0x1b, b'[', b'B'] => Key::Down,
+        [0x1b, b'[', b'C'] => Key::Right,
+        [0x1b, b'[', b'D'] => Key::Left,
+        [0x1b, b'[', b'H'] => Key::Home,
+        [0x1b, b'[', b'F'] => Key::End,
+        [0x1b, b'[', b'Z'] => Key::BackTab,
+        [0x1b, b'[', b'5', b'~'] => Key::PageUp,
+        [0x1b, b'[', b'6', b'~'] => Key::PageDown,
+        // C0 controls map to Ctrl-<key>, but not with one offset: 0x01..=0x1a
+        // are the letters, while 0x1c..=0x1f are Ctrl-\, ], ^ and _, which sit
+        // 0x40 below their printable forms. 0x1b is Esc and is matched above.
+        [c @ 0x01..=0x1a] => Key::Ctrl((c + 0x60) as char),
+        [c @ 0x1c..=0x1f] => Key::Ctrl((c + 0x40) as char),
+        _ => match std::str::from_utf8(raw) {
+            Ok(s) => match s.chars().next() {
+                Some(c) => Key::Char(c),
+                None => Key::Other,
+            },
+            Err(_) => Key::Other,
+        },
+    }
+}
+
+/// Reads stdin on a dedicated thread, forwarding raw bytes.
+///
+/// One long-lived reader serves both modes. Starting and stopping a thread
+/// around attach would not work anyway: a thread blocked in `read` cannot be
+/// cancelled, and bytes buffered by a second reader would be lost at the
+/// handover.
+pub struct InputReader {
+    rx: Receiver<Vec<u8>>,
+}
+
+impl InputReader {
+    pub fn spawn() -> Self {
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("armada:stdin".into())
+            .spawn(move || {
+                let mut stdin = std::io::stdin().lock();
+                let mut buf = [0u8; 4096];
+                loop {
+                    match stdin.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if tx.send(buf[..n].to_vec()).is_err() {
+                                break;
+                            }
+                        }
+                        Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+            })
+            .expect("failed to spawn stdin reader");
+        Self { rx }
+    }
+
+    /// Everything typed since the last call. Never blocks.
+    pub fn drain(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        while let Ok(chunk) = self.rx.try_recv() {
+            out.extend_from_slice(&chunk);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(input: &[u8]) -> Vec<Key> {
+        KeyDecoder::new()
+            .feed(input)
+            .into_iter()
+            .map(|i| i.key)
+            .collect()
+    }
+
+    #[test]
+    fn plain_characters_decode() {
+        assert_eq!(
+            keys(b"abc"),
+            vec![Key::Char('a'), Key::Char('b'), Key::Char('c')]
+        );
+    }
+
+    #[test]
+    fn control_keys_decode() {
+        assert_eq!(keys(b"\r"), vec![Key::Enter]);
+        assert_eq!(keys(b"\n"), vec![Key::Enter]);
+        assert_eq!(keys(b"\t"), vec![Key::Tab]);
+        assert_eq!(keys(b"\x7f"), vec![Key::Backspace]);
+        assert_eq!(keys(b"\x03"), vec![Key::Ctrl('c')]);
+        assert_eq!(keys(b"\x1d"), vec![Key::Ctrl(']')]);
+    }
+
+    #[test]
+    fn arrow_keys_decode() {
+        assert_eq!(
+            keys(b"\x1b[A\x1b[B\x1b[C\x1b[D"),
+            vec![Key::Up, Key::Down, Key::Right, Key::Left]
+        );
+    }
+
+    #[test]
+    fn multi_byte_characters_decode() {
+        assert_eq!(keys("é".as_bytes()), vec![Key::Char('é')]);
+        assert_eq!(keys("你".as_bytes()), vec![Key::Char('你')]);
+        assert_eq!(keys("🚀".as_bytes()), vec![Key::Char('🚀')]);
+    }
+
+    #[test]
+    fn a_sequence_split_across_reads_is_held_until_complete() {
+        // The kernel splits wherever it likes; an escape sequence arriving in
+        // two pieces must not decode as Esc followed by garbage.
+        let mut d = KeyDecoder::new();
+        assert!(d.feed(b"\x1b").is_empty(), "incomplete: nothing yet");
+        assert!(d.feed(b"[").is_empty(), "still incomplete");
+        let out = d.feed(b"A");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].key, Key::Up);
+    }
+
+    #[test]
+    fn a_character_split_across_reads_is_held_until_complete() {
+        let mut d = KeyDecoder::new();
+        let bytes = "你".as_bytes();
+        assert!(d.feed(&bytes[..1]).is_empty());
+        assert!(d.feed(&bytes[1..2]).is_empty());
+        let out = d.feed(&bytes[2..]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].key, Key::Char('你'));
+    }
+
+    #[test]
+    fn a_lone_escape_is_only_reported_on_flush() {
+        // Reporting it immediately would break every arrow key, since they all
+        // start with the same byte.
+        let mut d = KeyDecoder::new();
+        assert!(d.feed(b"\x1b").is_empty());
+        assert!(d.is_pending());
+        let flushed = d.flush_pending_escape().expect("escape after quiet input");
+        assert_eq!(flushed.key, Key::Esc);
+        assert!(!d.is_pending());
+    }
+
+    #[test]
+    fn flush_does_not_fire_on_a_partial_sequence() {
+        let mut d = KeyDecoder::new();
+        d.feed(b"\x1b[");
+        assert!(
+            d.flush_pending_escape().is_none(),
+            "a partial CSI is not an Escape keypress"
+        );
+    }
+
+    #[test]
+    fn raw_bytes_are_preserved_for_passthrough() {
+        // Attach mode forwards these verbatim, so they must survive decoding
+        // exactly as they arrived.
+        let out = KeyDecoder::new().feed(b"\x1b[1;5Ax");
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].bytes, b"\x1b[1;5A");
+        assert_eq!(out[1].bytes, b"x");
+    }
+
+    #[test]
+    fn a_burst_decodes_in_order() {
+        let out = KeyDecoder::new().feed(b"hi\r\x1b[Bq");
+        let ks: Vec<_> = out.into_iter().map(|i| i.key).collect();
+        assert_eq!(
+            ks,
+            vec![
+                Key::Char('h'),
+                Key::Char('i'),
+                Key::Enter,
+                Key::Down,
+                Key::Char('q')
+            ]
+        );
+    }
+}

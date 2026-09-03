@@ -34,6 +34,10 @@ pub struct Grid {
     prev: Option<vt100::Screen>,
     seq: u64,
     geometry: Geometry,
+    /// Every byte ever fed to the parser. The cockpit watches this to tell a
+    /// vessel that is producing output from one that has gone quiet — the only
+    /// liveness signal available without hooks.
+    bytes_processed: u64,
 }
 
 impl Grid {
@@ -47,12 +51,24 @@ impl Grid {
             prev: None,
             seq: 0,
             geometry,
+            bytes_processed: 0,
         }
     }
 
     /// Feed bytes from the PTY. Never drop bytes before this call.
     pub fn process(&mut self, bytes: &[u8]) {
+        self.bytes_processed += bytes.len() as u64;
         self.parser.process(bytes);
+    }
+
+    /// Total bytes fed to the parser since the vessel started.
+    pub fn bytes_processed(&self) -> u64 {
+        self.bytes_processed
+    }
+
+    /// The visible screen as lines, for rendering a viewport into it.
+    pub fn rows(&self) -> Vec<String> {
+        self.parser.screen().rows(0, self.geometry.cols).collect()
     }
 
     pub fn geometry(&self) -> Geometry {

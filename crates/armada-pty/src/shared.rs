@@ -114,6 +114,16 @@ impl SharedGrid {
         self.lock().contents()
     }
 
+    pub fn bytes_processed(&self) -> u64 {
+        self.lock().bytes_processed()
+    }
+
+    /// The visible screen as lines. Used by the preview pane, which renders a
+    /// viewport onto the tail of the screen.
+    pub fn rows(&self) -> Vec<String> {
+        self.lock().rows()
+    }
+
     pub fn seq(&self) -> u64 {
         self.lock().seq()
     }

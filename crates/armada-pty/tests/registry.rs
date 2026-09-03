@@ -180,3 +180,30 @@ fn a_registry_vessel_can_carry_a_grid() {
         reg.terminate_all();
     });
 }
+
+#[test]
+fn an_externally_spawned_vessel_can_be_adopted() {
+    with_timeout("an_externally_spawned_vessel_can_be_adopted", LIMIT, || {
+        use armada_pty::Vessel;
+
+        let (vessel, grid) =
+            Vessel::spawn_with_grid(sh("printf adopted; sleep 30")).expect("spawn");
+        let pid = vessel.pid();
+
+        let mut reg = VesselRegistry::new();
+        let id = reg.adopt(vessel);
+
+        assert_eq!(reg.len(), 1);
+        assert_eq!(reg.get(&id).expect("present").pid(), pid);
+        // The caller keeps its own handle on the grid.
+        assert!(wait_until(Duration::from_secs(5), || grid
+            .contents()
+            .contains("adopted")));
+
+        reg.terminate_all();
+        assert!(wait_until(
+            Duration::from_secs(5),
+            || !armada_pty::is_alive(pid)
+        ));
+    });
+}

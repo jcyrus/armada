@@ -1,0 +1,401 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use armada_adapter::claude_code::{Activity, TranscriptReader, mint_session_id};
+use armada_core::{ExitReason, Geometry, VesselId};
+use armada_pty::{SharedGrid, Vessel, VesselRegistry, VesselSpec};
+
+/// Output seen more recently than this counts as "working".
+const WORKING_WINDOW: Duration = Duration::from_millis(750);
+
+/// A vessel that has produced nothing at all for this long is still starting up
+/// rather than idle.
+const STARTUP_GRACE: Duration = Duration::from_millis(1500);
+
+/// What a vessel appears to be doing.
+///
+/// Everything here except `Exited` is **inferred** from PTY quiescence, because
+/// without hooks there is no observed signal. The cockpit renders inferred
+/// states dimmed for exactly that reason — a guess must never be shown in the
+/// same register as a fact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionState {
+    /// Spawned, nothing on the terminal yet.
+    Starting,
+    /// Produced output very recently.
+    Working,
+    /// Alive but quiet for this long.
+    Quiet(Duration),
+    /// Observed, not inferred.
+    Exited(ExitReason),
+}
+
+impl SessionState {
+    /// Whether this was observed rather than guessed.
+    pub fn is_observed(&self) -> bool {
+        matches!(self, Self::Exited(_))
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::Starting => "starting".into(),
+            Self::Working => "working".into(),
+            Self::Quiet(d) => format!("quiet {}", short_duration(*d)),
+            Self::Exited(r) => match r {
+                ExitReason::Code(0) => "done".into(),
+                ExitReason::Code(c) => format!("exit {c}"),
+                ExitReason::Signal(s) => format!("signal {s}"),
+                ExitReason::Killed => "killed".into(),
+                ExitReason::Eof => "closed".into(),
+            },
+        }
+    }
+}
+
+/// One supervised agent session and everything the cockpit knows about it.
+///
+/// The `Vessel` itself lives in the registry, addressed by id. This is the
+/// cockpit's view: what to call it, where it runs, its screen, and what the
+/// transcript says it has been doing.
+pub struct Session {
+    pub id: VesselId,
+    pub label: String,
+    pub cwd: PathBuf,
+    pub command: String,
+    pub grid: SharedGrid,
+    pub activity: Activity,
+    transcript: Option<TranscriptReader>,
+    spawned: Instant,
+    last_bytes: u64,
+    last_output: Instant,
+    exit: Option<ExitReason>,
+}
+
+impl Session {
+    pub fn state(&self) -> SessionState {
+        if let Some(reason) = self.exit {
+            return SessionState::Exited(reason);
+        }
+        let quiet_for = self.last_output.elapsed();
+        if quiet_for < WORKING_WINDOW {
+            return SessionState::Working;
+        }
+        if self.last_bytes == 0 && self.spawned.elapsed() < STARTUP_GRACE {
+            return SessionState::Starting;
+        }
+        SessionState::Quiet(quiet_for)
+    }
+
+    pub fn uptime(&self) -> Duration {
+        self.spawned.elapsed()
+    }
+
+    /// Whether this session has a transcript, i.e. whether the activity figures
+    /// mean anything. A plain `sh` vessel has none.
+    pub fn has_transcript(&self) -> bool {
+        self.transcript.as_ref().is_some_and(|t| t.is_live())
+    }
+}
+
+/// The set of sessions the cockpit is supervising, and which one has focus.
+///
+/// Vessels are owned by a [`VesselRegistry`] and addressed by id; `Fleet` adds
+/// the ordering and per-session metadata a list UI needs. Keeping ownership in
+/// the registry is what lets a daemon take over later without restructuring.
+pub struct Fleet {
+    registry: VesselRegistry,
+    sessions: HashMap<VesselId, Session>,
+    order: Vec<VesselId>,
+    selected: usize,
+    geometry: Geometry,
+}
+
+impl Fleet {
+    pub fn new(geometry: Geometry) -> Self {
+        Self {
+            registry: VesselRegistry::new(),
+            sessions: HashMap::new(),
+            order: Vec::new(),
+            selected: 0,
+            geometry,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub fn selected_index(&self) -> usize {
+        self.selected
+    }
+
+    pub fn ids(&self) -> &[VesselId] {
+        &self.order
+    }
+
+    pub fn get(&self, id: &VesselId) -> Option<&Session> {
+        self.sessions.get(id)
+    }
+
+    pub fn selected(&self) -> Option<&Session> {
+        self.order.get(self.selected).and_then(|id| self.get(id))
+    }
+
+    pub fn selected_id(&self) -> Option<VesselId> {
+        self.order.get(self.selected).cloned()
+    }
+
+    pub fn select_next(&mut self) {
+        if !self.order.is_empty() {
+            self.selected = (self.selected + 1) % self.order.len();
+        }
+    }
+
+    pub fn select_prev(&mut self) {
+        if !self.order.is_empty() {
+            self.selected = (self.selected + self.order.len() - 1) % self.order.len();
+        }
+    }
+
+    /// Start a vessel in `cwd` running `command`.
+    ///
+    /// When the command is Claude Code, a session id is minted and passed as
+    /// `--session-id`. That fixes the transcript's filename before the process
+    /// starts, which is what makes the vessel-to-transcript mapping a lookup
+    /// rather than a guess about which file appeared most recently.
+    pub fn spawn(&mut self, cwd: &Path, command: &str) -> armada_pty::Result<VesselId> {
+        let mut parts = command.split_whitespace().map(str::to_string);
+        let program = parts.next().unwrap_or_else(|| "sh".into());
+        let mut args: Vec<String> = parts.collect();
+
+        let is_claude = Path::new(&program)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "claude");
+
+        let transcript = if is_claude && !args.iter().any(|a| a == "--session-id") {
+            let session_id = mint_session_id();
+            args.push("--session-id".into());
+            args.push(session_id.clone());
+            Some(TranscriptReader::for_session(session_id))
+        } else {
+            None
+        };
+
+        let spec = VesselSpec::new(&program)
+            .args(args)
+            .cwd(cwd)
+            .geometry(self.geometry);
+
+        let (vessel, grid) = Vessel::spawn_with_grid(spec)?;
+        let id = vessel.id().clone();
+
+        let session = Session {
+            id: id.clone(),
+            label: label_for(cwd),
+            cwd: cwd.to_path_buf(),
+            command: command.to_string(),
+            grid,
+            activity: Activity::default(),
+            transcript,
+            spawned: Instant::now(),
+            last_bytes: 0,
+            last_output: Instant::now(),
+            exit: None,
+        };
+
+        self.registry.adopt(vessel);
+        self.sessions.insert(id.clone(), session);
+        self.order.push(id.clone());
+        self.selected = self.order.len() - 1;
+        Ok(id)
+    }
+
+    /// Refresh derived state: output liveness, exit status, transcript events.
+    pub fn tick(&mut self) {
+        for id in &self.order {
+            let Some(session) = self.sessions.get_mut(id) else {
+                continue;
+            };
+
+            let bytes = session.grid.bytes_processed();
+            if bytes != session.last_bytes {
+                session.last_bytes = bytes;
+                session.last_output = Instant::now();
+            }
+
+            if session.exit.is_none() {
+                if let Some(vessel) = self.registry.get(id) {
+                    session.exit = vessel.try_exit();
+                }
+            }
+
+            if let Some(transcript) = &mut session.transcript {
+                let events = transcript.poll();
+                session.activity.apply_all(&events);
+            }
+        }
+    }
+
+    /// Stop the selected vessel and its process group. The session stays in the
+    /// list, showing how it ended.
+    pub fn kill_selected(&mut self) -> Option<VesselId> {
+        let id = self.selected_id()?;
+        if let Some(vessel) = self.registry.get_mut(&id) {
+            let reason = vessel.terminate().ok();
+            if let Some(session) = self.sessions.get_mut(&id) {
+                session.exit = reason.or(Some(ExitReason::Killed));
+            }
+        }
+        Some(id)
+    }
+
+    /// Remove finished sessions from the list.
+    pub fn dismiss_selected(&mut self) -> Option<VesselId> {
+        let id = self.selected_id()?;
+        // Only a finished vessel can be dismissed; a running one must be
+        // killed first, deliberately.
+        self.sessions.get(&id)?.exit?;
+        self.registry.remove(&id);
+        self.sessions.remove(&id);
+        self.order.retain(|x| x != &id);
+        if self.selected >= self.order.len() {
+            self.selected = self.order.len().saturating_sub(1);
+        }
+        Some(id)
+    }
+
+    /// Resize every vessel. Called when the cockpit's layout changes, since
+    /// vessels are sized to the preview pane rather than the whole terminal.
+    pub fn resize_all(&mut self, geometry: Geometry) {
+        if geometry == self.geometry {
+            return;
+        }
+        self.geometry = geometry;
+        for id in &self.order {
+            if let Some(vessel) = self.registry.get_mut(id) {
+                let _ = vessel.resize(geometry);
+            }
+        }
+    }
+
+    /// Resize a single vessel, without changing the fleet's pane geometry.
+    ///
+    /// Used when one vessel is attached and owns the whole terminal while the
+    /// rest stay at preview size.
+    pub fn resize_one(&mut self, id: &VesselId, geometry: Geometry) {
+        if let Some(vessel) = self.registry.get_mut(id) {
+            let _ = vessel.resize(geometry);
+        }
+    }
+
+    pub fn geometry(&self) -> Geometry {
+        self.geometry
+    }
+
+    /// Send bytes to a vessel's terminal input.
+    pub fn write_input(&mut self, id: &VesselId, bytes: &[u8]) {
+        if let Some(vessel) = self.registry.get_mut(id) {
+            // A vessel whose child just exited rejects writes with EIO. That is
+            // a race we lose routinely, not an error worth surfacing.
+            let _ = vessel.write_input(bytes);
+        }
+    }
+
+    pub fn running(&self) -> usize {
+        self.order
+            .iter()
+            .filter(|id| {
+                self.sessions
+                    .get(*id)
+                    .is_some_and(|s| !matches!(s.state(), SessionState::Exited(_)))
+            })
+            .count()
+    }
+}
+
+/// A short, human name for a working directory: its last component.
+fn label_for(cwd: &Path) -> String {
+    cwd.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("/")
+        .to_string()
+}
+
+/// Compact durations for a table: `4s`, `12m`, `3h`.
+pub fn short_duration(d: Duration) -> String {
+    let secs = d.as_secs();
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{}h", secs / 3600)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_come_from_the_directory_name() {
+        assert_eq!(label_for(Path::new("/Users/x/Projects/armada")), "armada");
+        assert_eq!(label_for(Path::new("/")), "/");
+    }
+
+    #[test]
+    fn durations_are_compact() {
+        assert_eq!(short_duration(Duration::from_secs(4)), "4s");
+        assert_eq!(short_duration(Duration::from_secs(59)), "59s");
+        assert_eq!(short_duration(Duration::from_secs(60)), "1m");
+        assert_eq!(short_duration(Duration::from_secs(3600)), "1h");
+    }
+
+    #[test]
+    fn only_exit_is_observed() {
+        assert!(SessionState::Exited(ExitReason::Code(0)).is_observed());
+        assert!(!SessionState::Working.is_observed());
+        assert!(!SessionState::Starting.is_observed());
+        assert!(!SessionState::Quiet(Duration::from_secs(9)).is_observed());
+    }
+
+    #[test]
+    fn exit_reasons_read_plainly() {
+        assert_eq!(SessionState::Exited(ExitReason::Code(0)).label(), "done");
+        assert_eq!(SessionState::Exited(ExitReason::Code(7)).label(), "exit 7");
+        assert_eq!(
+            SessionState::Exited(ExitReason::Signal(15)).label(),
+            "signal 15"
+        );
+    }
+
+    #[test]
+    fn selection_wraps_in_both_directions() {
+        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        fleet.order = vec![
+            VesselId::from_raw("a"),
+            VesselId::from_raw("b"),
+            VesselId::from_raw("c"),
+        ];
+        assert_eq!(fleet.selected_index(), 0);
+        fleet.select_prev();
+        assert_eq!(fleet.selected_index(), 2, "wraps backwards from the top");
+        fleet.select_next();
+        assert_eq!(fleet.selected_index(), 0, "wraps forwards from the bottom");
+    }
+
+    #[test]
+    fn selection_on_an_empty_fleet_is_harmless() {
+        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        fleet.select_next();
+        fleet.select_prev();
+        assert!(fleet.selected().is_none());
+        assert_eq!(fleet.len(), 0);
+    }
+}

@@ -10,6 +10,9 @@
 //! stops every agent it started.**
 
 mod app;
+mod fleet;
+mod input;
+mod spawn;
 mod terminal;
 mod ui;
 
@@ -29,10 +32,11 @@ OPTIONS:
     -V, --version   Show version
 
 KEYS:
-    n         start a new vessel
-    ⏎         attach to the selected vessel
-    k         kill the selected vessel
-    Tab       move focus between panes
+    n         start a new vessel (pick a directory, confirm the command)
+    j / k     move the selection
+    ⏎         attach to the selected vessel; Ctrl-] detaches
+    x         kill the selected vessel and its process group
+    d         dismiss a finished vessel from the list
     q, ^C     quit (this stops every vessel)
 ";
 
@@ -69,6 +73,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> std::io::Result<()> {
+    let size = crossterm::terminal::size().unwrap_or((80, 24));
     let (_guard, mut terminal) = TerminalGuard::enter()?;
-    App::new().run(&mut terminal)
+    App::new(size).run(&mut terminal)
 }
