@@ -147,3 +147,32 @@ fn spawning_a_missing_command_fails_cleanly() {
         );
     });
 }
+
+#[test]
+fn a_vessel_without_an_explicit_cwd_inherits_ours() {
+    // portable-pty otherwise resolves relative paths against $HOME, which would
+    // silently start a project's agent in the wrong directory.
+    with_timeout(
+        "a_vessel_without_an_explicit_cwd_inherits_ours",
+        LIMIT,
+        || {
+            let expected = std::env::current_dir().expect("cwd");
+            let sink = RecordingSink::new();
+            let vessel = Vessel::spawn(sh("pwd"), sink.clone()).expect("spawn");
+            vessel.wait(WAIT).expect("exit");
+
+            let out = sink.text();
+            let home = std::env::var("HOME").unwrap_or_default();
+            assert!(
+                out.contains(&*expected.to_string_lossy()),
+                "expected cwd {} in output, got {out:?}",
+                expected.display()
+            );
+            assert_ne!(
+                out.trim(),
+                home,
+                "vessel ran in $HOME instead of the caller's directory"
+            );
+        },
+    );
+}

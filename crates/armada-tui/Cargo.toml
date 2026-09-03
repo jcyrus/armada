@@ -1,0 +1,20 @@
+[package]
+name = "armada-tui"
+description = "The Armada cockpit: a keyboard-first terminal UI for supervising concurrent AI agent sessions."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "armada"
+path = "src/main.rs"
+
+[dependencies]
+armada-adapter = { path = "../armada-adapter" }
+armada-core = { workspace = true }
+armada-pty = { path = "../armada-pty" }
+crossterm = "0.29.0"
+ratatui = "0.30"

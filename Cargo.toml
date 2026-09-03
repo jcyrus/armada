@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/armada-core", "crates/armada-pty", "crates/armada-run"]
+members = [
+    "crates/armada-adapter",
+    "crates/armada-core",
+    "crates/armada-pty",
+    "crates/armada-run",
+    "crates/armada-tui",
+]
 
 [workspace.package]
 version = "0.0.1"
@@ -21,6 +27,7 @@ rustix = { version = "1", features = ["process"] }
 thiserror = "2"
 tracing = "0.1"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [profile.release]
 opt-level = 3

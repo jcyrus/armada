@@ -147,8 +147,18 @@ impl Vessel {
         for arg in &spec.args {
             cmd.arg(arg);
         }
-        if let Some(cwd) = &spec.cwd {
-            cmd.cwd(cwd);
+        // portable-pty resolves a relative program path and the child's working
+        // directory against the *home* directory when no cwd is set, not
+        // against ours. Inheriting the caller's cwd is what every shell does
+        // and what callers expect; without this a vessel started for a project
+        // would silently run in $HOME.
+        match &spec.cwd {
+            Some(cwd) => cmd.cwd(cwd),
+            None => {
+                if let Ok(cwd) = std::env::current_dir() {
+                    cmd.cwd(cwd);
+                }
+            }
         }
         for (k, v) in &spec.env {
             cmd.env(k, v);
