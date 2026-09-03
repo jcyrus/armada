@@ -9,7 +9,9 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 use crate::fleet::Fleet;
+use crate::hooks::{HookEvent, HookServer};
 use crate::input::{InputReader, Key, KeyDecoder};
+use crate::notify;
 use crate::spawn::{Outcome, SpawnPrompt};
 use crate::terminal::Tui;
 use crate::ui;
@@ -17,6 +19,13 @@ use crate::ui;
 /// Render/poll cadence. 20 Hz reads as smooth for terminal output while leaving
 /// the machine to the agents, who need it more than the cockpit does.
 const TICK: Duration = Duration::from_millis(50);
+
+/// How long without a keystroke before we assume you have walked away, and a
+/// desktop notification is worth sending.
+///
+/// Notifying while someone is watching the cockpit is just noise: the fleet
+/// pane already says the same thing, louder.
+const AWAY_AFTER: Duration = Duration::from_secs(30);
 
 /// Detach from an attached vessel. Ctrl-] — the telnet escape.
 ///
@@ -48,6 +57,10 @@ pub struct App {
     /// Set when the screen no longer matches what the renderer believes is on
     /// it, so the next draw must repaint everything rather than a diff.
     needs_full_redraw: bool,
+    /// The hook endpoint supervised sessions report to. `None` if it could not
+    /// be bound — the cockpit still works, with inferred states only.
+    hooks: Option<HookServer>,
+    last_interaction: Instant,
     started: Instant,
 }
 
@@ -57,8 +70,18 @@ impl App {
             .map(|home| vec![PathBuf::from(home).join("Projects")])
             .unwrap_or_default();
 
+        let mut fleet = Fleet::new(preview_geometry(terminal_size));
+
+        // Hooks are what turn guessed states into observed ones. If the
+        // endpoint cannot be bound the cockpit still runs — it just goes back
+        // to inferring, and says so by rendering everything dim.
+        let hooks = HookServer::bind().ok();
+        if let (Some(server), Some(binary)) = (&hooks, hook_binary()) {
+            fleet.set_hook_endpoint(binary, server.socket_path().to_path_buf());
+        }
+
         Self {
-            fleet: Fleet::new(preview_geometry(terminal_size)),
+            fleet,
             mode: Mode::Fleet,
             input: InputReader::spawn(),
             decoder: KeyDecoder::new(),
@@ -67,6 +90,8 @@ impl App {
             project_roots: roots,
             terminal_size,
             needs_full_redraw: false,
+            hooks,
+            last_interaction: Instant::now(),
             started: Instant::now(),
         }
     }
@@ -114,6 +139,7 @@ impl App {
             }
 
             self.poll_resize(terminal)?;
+            self.pump_hooks();
             self.fleet.tick();
 
             if matches!(self.mode, Mode::Attached(_)) {
@@ -137,6 +163,46 @@ impl App {
             last_tick = Instant::now();
         }
         Ok(())
+    }
+
+    /// Apply hook events and answer every one of them.
+    ///
+    /// Answering is not optional: an unanswered hook leaves the agent blocked
+    /// until its timeout. Requests answer themselves with "allow" when dropped,
+    /// so this cannot strand an agent by forgetting a branch.
+    fn pump_hooks(&mut self) {
+        let Some(server) = &self.hooks else { return };
+        let requests = server.drain();
+
+        for request in requests {
+            let event = request.event.clone();
+            // B1 observes only. Gates will hold PreToolUse here instead.
+            request.allow();
+
+            if self.fleet.apply_hook(&event).is_none() {
+                continue;
+            }
+            self.maybe_notify(&event);
+        }
+    }
+
+    /// Notify only when you are not already looking.
+    fn maybe_notify(&self, event: &HookEvent) {
+        if self.last_interaction.elapsed() < AWAY_AFTER {
+            return;
+        }
+        let (title, body) = match event {
+            HookEvent::Stop { last_message, .. } => (
+                "Armada — agent waiting",
+                last_message.clone().unwrap_or_default(),
+            ),
+            HookEvent::Notification { message, .. } => (
+                "Armada — agent needs you",
+                message.clone().unwrap_or_default(),
+            ),
+            _ => return,
+        };
+        notify::send(title, &notify::summarise(&body, 120));
     }
 
     /// Forward keystrokes to the attached vessel and paint its screen.
@@ -251,6 +317,7 @@ impl App {
 
     fn on_fleet_key(&mut self, key: &Key) {
         self.status = None;
+        self.last_interaction = Instant::now();
         match key {
             Key::Char('q') | Key::Ctrl('c') => self.should_quit = true,
             Key::Char('n') => {
@@ -259,6 +326,11 @@ impl App {
             }
             Key::Char('j') | Key::Down => self.fleet.select_next(),
             Key::Char('k') | Key::Up => self.fleet.select_prev(),
+            Key::Char('g') => {
+                if !self.fleet.select_next_needing_attention() {
+                    self.status = Some("no vessel is waiting on you".into());
+                }
+            }
             Key::Char('x') => match self.fleet.kill_selected() {
                 Some(id) => self.status = Some(format!("killed {}", short_id(&id))),
                 None => self.status = Some("no vessel selected".into()),
@@ -311,6 +383,13 @@ impl App {
         }
         Ok(())
     }
+}
+
+/// The hook shim, which lives beside the cockpit binary.
+fn hook_binary() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let candidate = exe.parent()?.join("armada-hook");
+    candidate.is_file().then_some(candidate)
 }
 
 /// Discard the renderer's idea of what is on screen and repaint everything.

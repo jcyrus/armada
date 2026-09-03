@@ -83,6 +83,17 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
             format!("{} running", fleet.running()),
             Style::new().fg(Color::Green),
         ));
+
+        // The number that matters when you are supervising rather than
+        // watching: how many are actually waiting on you.
+        let waiting = fleet.needing_attention().len();
+        if waiting > 0 {
+            spans.push(Span::styled("  ·  ", INFERRED));
+            spans.push(Span::styled(
+                format!("{waiting} need you"),
+                Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            ));
+        }
     }
 
     spans.push(Span::styled(
@@ -141,6 +152,15 @@ fn state_style(state: &SessionState) -> (&'static str, Style) {
         SessionState::Working => ("●", Style::new().fg(Color::Green)),
         SessionState::Starting => ("◌", Style::new().fg(Color::Yellow)),
         SessionState::Quiet(_) => ("○", INFERRED),
+        SessionState::Running { .. } => ("▶", Style::new().fg(ACCENT)),
+        SessionState::Waiting { .. } => (
+            "!",
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ),
+        SessionState::Attention { .. } => (
+            "!",
+            Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+        ),
         SessionState::Exited(r) if r.is_clean() => ("✓", OBSERVED),
         SessionState::Exited(_) => ("✕", Style::new().fg(Color::Red)),
     }
@@ -225,12 +245,14 @@ fn draw_activity(frame: &mut Frame, area: Rect, app: &App) {
     let mut lines = Vec::new();
 
     if activity.total_tool_calls() == 0 {
-        // Distinguish "nothing yet" from "we cannot see it". A plain shell has
-        // no transcript, and blurring the two would be a quiet lie.
-        let msg = if session.has_transcript() {
+        // Three genuinely different situations, and saying the wrong one is a
+        // quiet lie: a plain shell has no transcript at all; a Claude vessel
+        // that has not started writing one yet is not the same thing; and a
+        // live session with nothing to show yet is different again.
+        let msg = if session.session_id.is_some() {
             "No tool calls yet."
         } else {
-            "No transcript — activity is only visible for Claude Code vessels."
+            "Not a Claude Code vessel — no tool activity to show."
         };
         lines.push(Line::from(Span::styled(msg, INFERRED)));
     } else {
@@ -258,16 +280,23 @@ fn draw_activity(frame: &mut Frame, area: Rect, app: &App) {
                 Span::styled(names.join(", "), Style::new().fg(Color::Blue)),
             ]));
         }
+        // Only the transcript carries token usage, and an interactive session
+        // writes none. Saying "0 tokens" would be a confident lie; saying
+        // nothing at all would look like the feature is broken.
         lines.push(Line::from(vec![
             Span::styled("tokens  ", INFERRED),
-            Span::styled(
-                format!(
-                    "{} in / {} out",
-                    compact(activity.usage.total_input()),
-                    compact(activity.usage.output_tokens)
-                ),
-                Style::new().fg(Color::Yellow),
-            ),
+            if session.has_transcript() {
+                Span::styled(
+                    format!(
+                        "{} in / {} out",
+                        compact(activity.usage.total_input()),
+                        compact(activity.usage.output_tokens)
+                    ),
+                    Style::new().fg(Color::Yellow),
+                )
+            } else {
+                Span::styled("not reported by interactive sessions", INFERRED)
+            },
         ]));
     }
 
@@ -360,8 +389,8 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("n", "new"),
             ("j/k", "select"),
             ("⏎", "attach (^] back)"),
+            ("g", "go to waiting"),
             ("x", "kill"),
-            ("d", "dismiss"),
             ("q", "quit"),
         ],
     };

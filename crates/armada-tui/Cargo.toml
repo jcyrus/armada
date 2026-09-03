@@ -18,3 +18,4 @@ armada-core = { workspace = true }
 armada-pty = { path = "../armada-pty" }
 crossterm = "0.29.0"
 ratatui = "0.30"
+serde_json = { workspace = true }

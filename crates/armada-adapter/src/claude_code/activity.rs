@@ -121,6 +121,31 @@ impl Activity {
         }
     }
 
+    /// Record a tool call reported by a hook rather than a transcript.
+    ///
+    /// Hooks are the only reliable source for interactive sessions: a Claude
+    /// Code session started on a PTY writes no transcript to
+    /// `~/.claude/projects` at all — verified, including after a clean exit and
+    /// a long wait. Transcripts appear for `-p` runs and harness-managed
+    /// sessions, so the reader still earns its place, but it cannot be what the
+    /// activity panel depends on.
+    ///
+    /// `skill` carries the skill name for the built-in `Skill` tool, which is
+    /// the one classification that cannot be made from the name alone.
+    pub fn record_tool(&mut self, name: &str, skill: Option<&str>) {
+        *self.tools.entry(name.to_string()).or_default() += 1;
+        self.last_tool = Some(name.to_string());
+
+        if let Some(rest) = name.strip_prefix("mcp__") {
+            let server = rest.split_once("__").map_or(rest, |(s, _)| s);
+            *self.mcp_servers.entry(server.to_string()).or_default() += 1;
+        } else if name == "Skill"
+            && let Some(skill) = skill.map(str::trim).filter(|s| !s.is_empty())
+        {
+            *self.skills.entry(skill.to_string()).or_default() += 1;
+        }
+    }
+
     pub fn apply_all(&mut self, events: &[TranscriptEvent]) {
         for event in events {
             self.apply(event);
@@ -249,6 +274,30 @@ mod tests {
         assert_eq!(a.usage.output_tokens, 5);
         assert_eq!(a.turns, 1);
         assert_eq!(a.last_tool.as_deref(), Some("Skill"));
+    }
+
+    #[test]
+    fn hook_reported_tools_are_classified_like_transcript_ones() {
+        let mut a = Activity::default();
+        a.record_tool("Bash", None);
+        a.record_tool("Bash", None);
+        a.record_tool("mcp__claude-in-chrome__navigate", None);
+        a.record_tool("Skill", Some("dataviz"));
+
+        assert_eq!(a.total_tool_calls(), 4);
+        assert_eq!(a.tools.get("Bash"), Some(&2));
+        assert_eq!(a.mcp_servers.get("claude-in-chrome"), Some(&1));
+        assert_eq!(a.skills.get("dataviz"), Some(&1));
+        assert_eq!(a.last_tool.as_deref(), Some("Skill"));
+    }
+
+    #[test]
+    fn a_hook_skill_call_without_a_name_is_still_counted_as_a_tool() {
+        let mut a = Activity::default();
+        a.record_tool("Skill", None);
+        a.record_tool("Skill", Some("  "));
+        assert_eq!(a.tools.get("Skill"), Some(&2));
+        assert!(a.skills.is_empty(), "no skill name to attribute it to");
     }
 
     #[test]

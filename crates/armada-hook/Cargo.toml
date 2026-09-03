@@ -1,0 +1,19 @@
+[package]
+name = "armada-hook"
+description = "The Claude Code hook shim Armada installs into supervised sessions."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "armada-hook"
+path = "src/main.rs"
+
+# Deliberately minimal. This binary is spawned once per tool call, on the
+# agent's critical path, so its cold start is a tax on every action the agent
+# takes. No async runtime, no arg parser, no terminal handling.
+[dependencies]
+serde_json = { workspace = true }

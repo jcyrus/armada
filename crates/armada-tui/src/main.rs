@@ -11,7 +11,9 @@
 
 mod app;
 mod fleet;
+mod hooks;
 mod input;
+mod notify;
 mod spawn;
 mod terminal;
 mod ui;
@@ -35,6 +37,7 @@ KEYS:
     n         start a new vessel (pick a directory, confirm the command)
     j / k     move the selection
     ⏎         attach to the selected vessel; Ctrl-] detaches
+    g         jump to the next vessel waiting on you
     x         kill the selected vessel and its process group
     d         dismiss a finished vessel from the list
     q, ^C     quit (this stops every vessel)

@@ -51,6 +51,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "armada-hook"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "armada-pty"
 version = "0.0.1"
 dependencies = [
@@ -79,6 +86,7 @@ dependencies = [
  "armada-pty",
  "crossterm",
  "ratatui",
+ "serde_json",
 ]
 
 [[package]]

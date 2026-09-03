@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/armada-adapter",
     "crates/armada-core",
+    "crates/armada-hook",
     "crates/armada-pty",
     "crates/armada-run",
     "crates/armada-tui",

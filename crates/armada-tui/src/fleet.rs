@@ -6,6 +6,8 @@ use armada_adapter::claude_code::{Activity, TranscriptReader, mint_session_id};
 use armada_core::{ExitReason, Geometry, VesselId};
 use armada_pty::{SharedGrid, Vessel, VesselRegistry, VesselSpec};
 
+use crate::hooks::HookEvent;
+
 /// Output seen more recently than this counts as "working".
 const WORKING_WINDOW: Duration = Duration::from_millis(750);
 
@@ -21,20 +23,42 @@ const STARTUP_GRACE: Duration = Duration::from_millis(1500);
 /// same register as a fact.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionState {
-    /// Spawned, nothing on the terminal yet.
+    /// Spawned, nothing on the terminal yet. Inferred.
     Starting,
-    /// Produced output very recently.
+    /// Produced output very recently. Inferred.
     Working,
-    /// Alive but quiet for this long.
+    /// Alive but quiet for this long. Inferred.
     Quiet(Duration),
-    /// Observed, not inferred.
+    /// Running a tool, reported by a hook. Observed.
+    Running {
+        tool: String,
+        summary: Option<String>,
+    },
+    /// Finished its turn and is waiting for you, with what it last said.
+    /// Observed.
+    Waiting { message: Option<String> },
+    /// Asking for something. Observed.
+    Attention { message: Option<String> },
+    /// Observed.
     Exited(ExitReason),
 }
 
 impl SessionState {
     /// Whether this was observed rather than guessed.
+    ///
+    /// Everything derived from PTY quiescence is a guess; everything from a
+    /// hook or an exit status is fact. The cockpit renders the two differently
+    /// and must never blur them.
     pub fn is_observed(&self) -> bool {
-        matches!(self, Self::Exited(_))
+        matches!(
+            self,
+            Self::Exited(_) | Self::Running { .. } | Self::Waiting { .. } | Self::Attention { .. }
+        )
+    }
+
+    /// Whether this vessel is waiting on a human.
+    pub fn needs_you(&self) -> bool {
+        matches!(self, Self::Waiting { .. } | Self::Attention { .. })
     }
 
     pub fn label(&self) -> String {
@@ -42,6 +66,9 @@ impl SessionState {
             Self::Starting => "starting".into(),
             Self::Working => "working".into(),
             Self::Quiet(d) => format!("quiet {}", short_duration(*d)),
+            Self::Running { tool, .. } => format!("running {tool}"),
+            Self::Waiting { .. } => "WAITING".into(),
+            Self::Attention { .. } => "NEEDS YOU".into(),
             Self::Exited(r) => match r {
                 ExitReason::Code(0) => "done".into(),
                 ExitReason::Code(c) => format!("exit {c}"),
@@ -60,6 +87,12 @@ impl SessionState {
 /// transcript says it has been doing.
 pub struct Session {
     pub id: VesselId,
+    /// The Claude Code session id, when this vessel is one. Hook events carry
+    /// it, which is how they attribute themselves to a vessel.
+    pub session_id: Option<String>,
+    /// The most recent thing a hook told us. `None` means we have only
+    /// inference to go on.
+    observed: Option<Observed>,
     pub label: String,
     pub cwd: PathBuf,
     pub command: String,
@@ -72,10 +105,45 @@ pub struct Session {
     exit: Option<ExitReason>,
 }
 
+/// The last thing a hook reported about a session.
+#[derive(Debug, Clone)]
+enum Observed {
+    Running {
+        tool: String,
+        summary: Option<String>,
+    },
+    Waiting {
+        message: Option<String>,
+    },
+    Attention {
+        message: Option<String>,
+    },
+}
+
 impl Session {
     pub fn state(&self) -> SessionState {
         if let Some(reason) = self.exit {
             return SessionState::Exited(reason);
+        }
+        // A hook is fact; prefer it over anything inferred from quiescence.
+        match &self.observed {
+            Some(Observed::Running { tool, summary }) => {
+                return SessionState::Running {
+                    tool: tool.clone(),
+                    summary: summary.clone(),
+                };
+            }
+            Some(Observed::Waiting { message }) => {
+                return SessionState::Waiting {
+                    message: message.clone(),
+                };
+            }
+            Some(Observed::Attention { message }) => {
+                return SessionState::Attention {
+                    message: message.clone(),
+                };
+            }
+            None => {}
         }
         let quiet_for = self.last_output.elapsed();
         if quiet_for < WORKING_WINDOW {
@@ -107,8 +175,12 @@ pub struct Fleet {
     registry: VesselRegistry,
     sessions: HashMap<VesselId, Session>,
     order: Vec<VesselId>,
+    /// Claude Code session id to vessel, so a hook event can find its vessel.
+    by_session: HashMap<String, VesselId>,
     selected: usize,
     geometry: Geometry,
+    hook_binary: Option<PathBuf>,
+    hook_socket: Option<PathBuf>,
 }
 
 impl Fleet {
@@ -117,8 +189,11 @@ impl Fleet {
             registry: VesselRegistry::new(),
             sessions: HashMap::new(),
             order: Vec::new(),
+            by_session: HashMap::new(),
             selected: 0,
             geometry,
+            hook_binary: None,
+            hook_socket: None,
         }
     }
 
@@ -178,25 +253,41 @@ impl Fleet {
             .and_then(|n| n.to_str())
             .is_some_and(|n| n == "claude");
 
-        let transcript = if is_claude && !args.iter().any(|a| a == "--session-id") {
-            let session_id = mint_session_id();
+        let mut session_id = None;
+        let mut transcript = None;
+        if is_claude && !args.iter().any(|a| a == "--session-id") {
+            // Choosing the id up front is what makes the transcript a lookup
+            // rather than a guess, and it is the same id hook events report.
+            let id = mint_session_id();
             args.push("--session-id".into());
-            args.push(session_id.clone());
-            Some(TranscriptReader::for_session(session_id))
-        } else {
-            None
-        };
+            args.push(id.clone());
+            transcript = Some(TranscriptReader::for_session(id.clone()));
+            session_id = Some(id);
 
-        let spec = VesselSpec::new(&program)
+            // Hooks turn guessed states into observed ones. Passed inline so
+            // nothing in the user's project is touched; `--settings` merges
+            // with their own settings rather than replacing them.
+            if let (Some(binary), Some(socket)) = (&self.hook_binary, &self.hook_socket) {
+                args.push("--settings".into());
+                args.push(crate::hooks::settings_json(binary, socket));
+            }
+        }
+
+        let mut spec = VesselSpec::new(&program)
             .args(args)
             .cwd(cwd)
             .geometry(self.geometry);
+        if let Some(socket) = &self.hook_socket {
+            spec = spec.env("ARMADA_SOCK", socket.to_string_lossy());
+        }
 
         let (vessel, grid) = Vessel::spawn_with_grid(spec)?;
         let id = vessel.id().clone();
 
         let session = Session {
             id: id.clone(),
+            session_id: session_id.clone(),
+            observed: None,
             label: label_for(cwd),
             cwd: cwd.to_path_buf(),
             command: command.to_string(),
@@ -210,10 +301,92 @@ impl Fleet {
         };
 
         self.registry.adopt(vessel);
+        if let Some(sid) = &session.session_id {
+            self.by_session.insert(sid.clone(), id.clone());
+        }
         self.sessions.insert(id.clone(), session);
         self.order.push(id.clone());
         self.selected = self.order.len() - 1;
         Ok(id)
+    }
+
+    /// Point new vessels at the cockpit's hook endpoint.
+    pub fn set_hook_endpoint(&mut self, binary: PathBuf, socket: PathBuf) {
+        self.hook_binary = Some(binary);
+        self.hook_socket = Some(socket);
+    }
+
+    /// Apply a hook event. Returns the vessel it belonged to, if any.
+    pub fn apply_hook(&mut self, event: &HookEvent) -> Option<VesselId> {
+        let id = self.by_session.get(event.session_id())?.clone();
+        let session = self.sessions.get_mut(&id)?;
+
+        session.observed = match event {
+            HookEvent::PreToolUse {
+                tool_name, summary, ..
+            } => {
+                // Hooks are the activity panel's real source; see
+                // Activity::record_tool for why the transcript cannot be.
+                // For the `Skill` tool the summary is the skill name.
+                let skill = (tool_name == "Skill")
+                    .then_some(summary.as_deref())
+                    .flatten();
+                session.activity.record_tool(tool_name, skill);
+                Some(Observed::Running {
+                    tool: tool_name.clone(),
+                    summary: summary.clone(),
+                })
+            }
+            // The tool finished but the turn has not: fall back to inference
+            // rather than claiming to know what happens next.
+            HookEvent::PostToolUse { .. } => None,
+            HookEvent::Stop { last_message, .. } => Some(Observed::Waiting {
+                message: last_message.clone(),
+            }),
+            HookEvent::Notification { message, .. } => Some(Observed::Attention {
+                message: message.clone(),
+            }),
+            // You answered, so it is no longer waiting on you.
+            HookEvent::UserPrompt { .. } => None,
+            HookEvent::Other { .. } => session.observed.clone(),
+        };
+        Some(id)
+    }
+
+    /// Vessels currently waiting on a human.
+    pub fn needing_attention(&self) -> Vec<VesselId> {
+        self.order
+            .iter()
+            .filter(|id| {
+                self.sessions
+                    .get(*id)
+                    .is_some_and(|s| s.state().needs_you())
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Move the selection to the next vessel that wants something, wrapping.
+    ///
+    /// The list itself is deliberately never reordered: shuffling rows under
+    /// the cursor while someone is reading them is worse than making them jump.
+    pub fn select_next_needing_attention(&mut self) -> bool {
+        let n = self.order.len();
+        if n == 0 {
+            return false;
+        }
+        for offset in 1..=n {
+            let i = (self.selected + offset) % n;
+            if self
+                .sessions
+                .get(&self.order[i])
+                .is_some_and(|s| s.state().needs_you())
+            {
+                self.selected = i;
+                return true;
+            }
+        }
+        false
     }
 
     /// Refresh derived state: output liveness, exit status, transcript events.
@@ -262,7 +435,11 @@ impl Fleet {
         // killed first, deliberately.
         self.sessions.get(&id)?.exit?;
         self.registry.remove(&id);
-        self.sessions.remove(&id);
+        if let Some(session) = self.sessions.remove(&id)
+            && let Some(sid) = session.session_id
+        {
+            self.by_session.remove(&sid);
+        }
         self.order.retain(|x| x != &id);
         if self.selected >= self.order.len() {
             self.selected = self.order.len().saturating_sub(1);
