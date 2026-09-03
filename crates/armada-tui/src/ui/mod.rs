@@ -359,7 +359,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         _ => &[
             ("n", "new"),
             ("j/k", "select"),
-            ("⏎", "attach"),
+            ("⏎", "attach (^] back)"),
             ("x", "kill"),
             ("d", "dismiss"),
             ("q", "quit"),

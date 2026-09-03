@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use armada_core::{Geometry, VesselId};
 use crossterm::ExecutableCommand;
-use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::terminal::{Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 
 use crate::fleet::Fleet;
 use crate::input::{InputReader, Key, KeyDecoder};
@@ -43,6 +45,9 @@ pub struct App {
     /// Terminal size as of the last poll, so a resize is noticed without
     /// depending on a `SIGWINCH` handler.
     terminal_size: (u16, u16),
+    /// Set when the screen no longer matches what the renderer believes is on
+    /// it, so the next draw must repaint everything rather than a diff.
+    needs_full_redraw: bool,
     started: Instant,
 }
 
@@ -61,6 +66,7 @@ impl App {
             status: None,
             project_roots: roots,
             terminal_size,
+            needs_full_redraw: false,
             started: Instant::now(),
         }
     }
@@ -113,6 +119,14 @@ impl App {
             if matches!(self.mode, Mode::Attached(_)) {
                 self.render_attached()?;
             } else {
+                // While attached, the vessel wrote all over the screen without
+                // the renderer's knowledge. Drawing a diff against that stale
+                // belief would leave the agent's output behind the cockpit, so
+                // discard it and repaint in full.
+                if self.needs_full_redraw {
+                    force_repaint(terminal)?;
+                    self.needs_full_redraw = false;
+                }
                 terminal.draw(|frame| ui::draw(frame, &self))?;
             }
 
@@ -196,8 +210,18 @@ impl App {
         }
         self.mode = Mode::Fleet;
 
+        // The vessel may have selected the alternate buffer itself — any
+        // full-screen agent does — in which case entering it again is a no-op.
+        // Leaving first means the cockpit's buffer is entered from a known
+        // state rather than inherited from whatever the agent left behind.
+        //
+        // This is belt-and-braces, not the fix: mutation testing shows the
+        // forced repaint below is what actually restores the cockpit, and
+        // removing these two lines alone breaks nothing observable.
+        io::stdout().execute(LeaveAlternateScreen)?;
         io::stdout().execute(EnterAlternateScreen)?;
         io::stdout().execute(crossterm::cursor::Hide)?;
+        self.needs_full_redraw = true;
         Ok(())
     }
 
@@ -279,11 +303,31 @@ impl App {
             _ => {
                 let geometry = preview_geometry(size);
                 self.fleet.resize_all(geometry);
-                terminal.resize(ratatui::layout::Rect::new(0, 0, size.0, size.1))?;
+                // Not `Terminal::resize`: it calls `clear`, which queries the
+                // cursor position and waits for the reply on stdin — which our
+                // own reader owns. See `force_repaint`.
+                force_repaint(terminal)?;
             }
         }
         Ok(())
     }
+}
+
+/// Discard the renderer's idea of what is on screen and repaint everything.
+///
+/// Neither `Terminal::clear` nor `Terminal::resize` can be used here. Both call
+/// `get_cursor_position`, which emits a Device Status Report and blocks waiting
+/// for the terminal's reply **on stdin** — and the cockpit's own reader thread
+/// owns stdin, so the reply is consumed by us and the call times out with
+/// "the cursor position could not be read within a normal duration".
+///
+/// Rebuilding the terminal sizes itself with an `ioctl` instead, and starts
+/// with empty buffers so the next draw is a full repaint rather than a diff
+/// against a screen some agent has since overwritten.
+fn force_repaint(terminal: &mut Tui) -> io::Result<()> {
+    io::stdout().execute(Clear(ClearType::All))?;
+    *terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    Ok(())
 }
 
 /// The size a vessel runs at while it is only being previewed.
