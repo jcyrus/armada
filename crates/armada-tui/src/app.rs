@@ -130,6 +130,13 @@ impl App {
         while !self.should_quit {
             let bytes = self.input.drain();
 
+            // Nobody can reach us any more — the terminal is gone. Exiting
+            // stops the vessels too, which is the right outcome: they were
+            // only ever reachable through this process.
+            if self.input.is_closed() {
+                break;
+            }
+
             match &self.mode {
                 Mode::Attached(id) => {
                     let id = id.clone();

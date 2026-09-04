@@ -1,4 +1,6 @@
 use std::io::Read;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 
 /// A keystroke, decoded far enough for the cockpit's own bindings.
@@ -180,11 +182,21 @@ fn classify(raw: &[u8]) -> Key {
 /// handover.
 pub struct InputReader {
     rx: Receiver<Vec<u8>>,
+    /// Set when stdin reaches end of file.
+    ///
+    /// Without this the cockpit cannot tell "nobody has typed anything" from
+    /// "there is no longer anyone who can type": `drain` returns an empty
+    /// vector for both. A cockpit whose terminal has gone away would otherwise
+    /// spin at its full frame rate forever, which is exactly what four
+    /// day-old processes were found doing.
+    closed: Arc<AtomicBool>,
 }
 
 impl InputReader {
     pub fn spawn() -> Self {
         let (tx, rx) = mpsc::channel();
+        let closed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&closed);
         std::thread::Builder::new()
             .name("armada:stdin".into())
             .spawn(move || {
@@ -202,9 +214,16 @@ impl InputReader {
                         Err(_) => break,
                     }
                 }
+                flag.store(true, Ordering::Relaxed);
             })
             .expect("failed to spawn stdin reader");
-        Self { rx }
+        Self { rx, closed }
+    }
+
+    /// Whether stdin has ended. There is no way to drive the cockpit after
+    /// this, so the only sensible response is to shut down.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 
     /// Everything typed since the last call. Never blocks.
