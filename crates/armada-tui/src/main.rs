@@ -11,8 +11,10 @@
 
 mod app;
 mod fleet;
+mod gate;
 mod hooks;
 mod input;
+mod ledger;
 mod notify;
 mod spawn;
 mod terminal;
@@ -38,6 +40,12 @@ KEYS:
     j / k     move the selection
     ⏎         attach to the selected vessel; Ctrl-] detaches
     g         jump to the next vessel waiting on you
+
+WHEN A GATE IS OPEN:
+    a         approve (Claude Code's own permission rules still apply)
+    A         approve, and stop asking about this kind of command
+    r         reject
+    s         steer — deny, and tell the agent what to do instead
     x         kill the selected vessel and its process group
     d         dismiss a finished vessel from the list
     q, ^C     quit (this stops every vessel)

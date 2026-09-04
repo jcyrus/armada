@@ -9,8 +9,10 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 use crate::fleet::Fleet;
+use crate::gate::{Decision, GateRegistry};
 use crate::hooks::{HookEvent, HookServer};
 use crate::input::{InputReader, Key, KeyDecoder};
+use crate::ledger::Ledger;
 use crate::notify;
 use crate::spawn::{Outcome, SpawnPrompt};
 use crate::terminal::Tui;
@@ -39,6 +41,8 @@ pub enum Mode {
     Fleet,
     /// Choosing a directory and command for a new vessel.
     Spawn(Box<SpawnPrompt>),
+    /// Typing a message to send back to a blocked agent.
+    Steer(String),
     /// The terminal belongs to one vessel; keystrokes pass straight through.
     Attached(VesselId),
 }
@@ -60,6 +64,8 @@ pub struct App {
     /// The hook endpoint supervised sessions report to. `None` if it could not
     /// be bound — the cockpit still works, with inferred states only.
     hooks: Option<HookServer>,
+    gates: GateRegistry,
+    ledger: Option<Ledger>,
     last_interaction: Instant,
     started: Instant,
 }
@@ -91,6 +97,8 @@ impl App {
             terminal_size,
             needs_full_redraw: false,
             hooks,
+            gates: GateRegistry::new(),
+            ledger: Ledger::open(),
             last_interaction: Instant::now(),
             started: Instant::now(),
         }
@@ -102,6 +110,10 @@ impl App {
 
     pub fn mode(&self) -> &Mode {
         &self.mode
+    }
+
+    pub fn gates(&self) -> &GateRegistry {
+        &self.gates
     }
 
     pub fn status(&self) -> Option<&str> {
@@ -176,14 +188,91 @@ impl App {
 
         for request in requests {
             let event = request.event.clone();
-            // B1 observes only. Gates will hold PreToolUse here instead.
-            request.allow();
+            let vessel = self.fleet.apply_hook(&event);
 
-            if self.fleet.apply_hook(&event).is_none() {
+            // A risky tool call is held rather than answered, until someone
+            // decides. Everything else is answered immediately.
+            let unheld = match (&event, &vessel) {
+                (
+                    HookEvent::PreToolUse {
+                        tool_name, summary, ..
+                    },
+                    Some(id),
+                ) => {
+                    let label = self
+                        .fleet
+                        .get(id)
+                        .map(|s| s.label.clone())
+                        .unwrap_or_default();
+                    self.gates.open(
+                        id.clone(),
+                        label,
+                        tool_name.clone(),
+                        summary.clone(),
+                        request,
+                    )
+                }
+                _ => Some(request),
+            };
+            if let Some(request) = unheld {
+                request.allow();
+            }
+
+            if vessel.is_none() {
                 continue;
+            }
+            if let HookEvent::PreToolUse { .. } = event
+                && !self.gates.is_empty()
+            {
+                self.notify_gate();
             }
             self.maybe_notify(&event);
         }
+
+        // Anything nobody answered in time decides itself, and says so.
+        for resolved in self.gates.expire() {
+            self.log_gate("", &resolved);
+            self.status = Some(format!(
+                "gate on {} expired with no decision and was denied",
+                resolved.label
+            ));
+        }
+    }
+
+    fn notify_gate(&self) {
+        let Some(gate) = self.gates.current() else {
+            return;
+        };
+        // A gate is worth interrupting for even if you are at the keyboard:
+        // an agent is blocked until you answer.
+        notify::send(
+            &format!("Armada — {} needs approval", gate.label),
+            &notify::summarise(&gate.summary, 120),
+        );
+    }
+
+    fn log_gate(&self, vessel: &str, resolved: &crate::gate::ResolvedGate) {
+        if let Some(ledger) = &self.ledger {
+            ledger.record(vessel, resolved);
+        }
+    }
+
+    fn decide_gate(&mut self, decision: Decision) {
+        let vessel = self
+            .gates
+            .current()
+            .map(|g| g.vessel.to_string())
+            .unwrap_or_default();
+        let Some(resolved) = self.gates.resolve_current(decision) else {
+            return;
+        };
+        self.log_gate(&vessel, &resolved);
+        self.status = Some(format!(
+            "{} {} on {}",
+            resolved.verb(),
+            resolved.tool,
+            resolved.label
+        ));
     }
 
     /// Notify only when you are not already looking.
@@ -310,6 +399,26 @@ impl App {
                     }
                 }
             },
+            Mode::Steer(buffer) => match key {
+                Key::Esc => {
+                    self.mode = Mode::Fleet;
+                    self.status = Some("steer cancelled; the gate is still open".into());
+                }
+                Key::Enter => {
+                    let message = buffer.trim().to_string();
+                    self.mode = Mode::Fleet;
+                    if message.is_empty() {
+                        self.status = Some("steer needs a message".into());
+                    } else {
+                        self.decide_gate(Decision::Steer(message));
+                    }
+                }
+                Key::Backspace => {
+                    buffer.pop();
+                }
+                Key::Char(c) => buffer.push(*c),
+                _ => {}
+            },
             Mode::Attached(_) => {}
             Mode::Fleet => self.on_fleet_key(key),
         }
@@ -318,6 +427,21 @@ impl App {
     fn on_fleet_key(&mut self, key: &Key) {
         self.status = None;
         self.last_interaction = Instant::now();
+        // A pending gate takes the keys it needs; everything else still works,
+        // so you are never trapped by one.
+        if !self.gates.is_empty() {
+            match key {
+                Key::Char('a') => return self.decide_gate(Decision::Approve),
+                Key::Char('A') => return self.decide_gate(Decision::ApproveAlways),
+                Key::Char('r') => return self.decide_gate(Decision::Reject),
+                Key::Char('s') => {
+                    self.mode = Mode::Steer(String::new());
+                    return;
+                }
+                _ => {}
+            }
+        }
+
         match key {
             Key::Char('q') | Key::Ctrl('c') => self.should_quit = true,
             Key::Char('n') => {
@@ -345,10 +469,14 @@ impl App {
                 }
             }
             Key::Char('?') => {
-                self.status = Some(
-                    "n new · j/k select · ⏎ attach (Ctrl-] detaches) · x kill · d dismiss · q quit"
-                        .into(),
-                );
+                let log = self
+                    .ledger
+                    .as_ref()
+                    .map(|l| l.path().display().to_string())
+                    .unwrap_or_else(|| "not available".into());
+                self.status = Some(format!(
+                    "n new · j/k select · g waiting · ⏎ attach (^] back) · x kill · d dismiss · q quit  ·  gates logged to {log}"
+                ));
             }
             _ => {}
         }
