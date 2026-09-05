@@ -2,9 +2,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use armada_adapter::claude_code::{
-    Activity, ExternalSession, TranscriptReader, discover, mint_session_id,
-};
+use armada_adapter::antigravity;
+use armada_adapter::claude_code::{self, Activity, TranscriptReader, mint_session_id};
 use armada_core::{ExitReason, Geometry, VesselId};
 use armada_pty::{SharedGrid, Vessel, VesselRegistry, VesselSpec};
 
@@ -190,9 +189,10 @@ pub struct Fleet {
     geometry: Geometry,
     hook_binary: Option<PathBuf>,
     hook_socket: Option<PathBuf>,
-    /// Claude Code sessions running elsewhere on this machine. Read-only:
-    /// their terminals belong to whoever started them.
-    external: Vec<ExternalSession>,
+    /// Agent sessions running elsewhere on this machine, from every agent
+    /// Armada can discover. Read-only: their terminals belong to whoever
+    /// started them.
+    external: Vec<Discovered>,
     last_discovery: Option<Instant>,
 }
 
@@ -250,7 +250,7 @@ impl Fleet {
     }
 
     /// The selected discovered session, if the selection is on one.
-    pub fn selected_external(&self) -> Option<&ExternalSession> {
+    pub fn selected_external(&self) -> Option<&Discovered> {
         self.selected
             .checked_sub(self.order.len())
             .and_then(|i| self.external.get(i))
@@ -405,7 +405,7 @@ impl Fleet {
                     .is_some_and(|s| s.state().needs_you())
             })
             .count();
-        owned + self.external.iter().filter(|e| e.needs_you()).count()
+        owned + self.external.iter().filter(|e| e.needs_you).count()
     }
 
     /// Move the selection to the next vessel that wants something, wrapping.
@@ -424,7 +424,7 @@ impl Fleet {
                 None => self
                     .external
                     .get(i - self.order.len())
-                    .is_some_and(ExternalSession::needs_you),
+                    .is_some_and(|e| e.needs_you),
             };
             if wants {
                 self.selected = i;
@@ -463,10 +463,39 @@ impl Fleet {
             .filter_map(|s| s.session_id.as_deref())
             .collect();
 
-        self.external = discover(armada_pty::is_alive)
+        let mut found: Vec<Discovered> = claude_code::discover(armada_pty::is_alive)
             .into_iter()
             .filter(|e| !owned.contains(e.session_id.as_str()))
+            .map(|e| Discovered {
+                agent: "claude",
+                label: e.label(),
+                // The status is a report, not a heartbeat, so it always
+                // carries its age; discovery drops it entirely once stale.
+                detail: match &e.status {
+                    Some((s, age)) => format!("{} {}", s.label(), short_duration(*age)),
+                    None => "no recent status".into(),
+                },
+                needs_you: e.needs_you(),
+                tmux: e.tmux.clone(),
+                pid: Some(e.pid),
+            })
             .collect();
+
+        found.extend(antigravity::discover().into_iter().map(|a| Discovered {
+            agent: "agy",
+            label: a.label(),
+            // agy publishes no status at all, so the honest signal is when it
+            // was last asked to do something.
+            detail: match a.idle_for() {
+                Some(d) => format!("last ask {}", short_duration(d)),
+                None => "no recent activity".into(),
+            },
+            needs_you: false,
+            tmux: None,
+            pid: None,
+        }));
+
+        self.external = found;
     }
 
     /// Refresh derived state: output liveness, exit status, transcript events.
@@ -603,7 +632,26 @@ pub fn short_duration(d: Duration) -> String {
 /// is a process Armada controls and the other is somebody else's terminal.
 pub enum FleetItem<'a> {
     Owned(&'a Session),
-    External(&'a ExternalSession),
+    External(&'a Discovered),
+}
+
+/// An agent session Armada did not start, from any agent it can discover.
+///
+/// Deliberately flattened to what the fleet list needs. Claude Code and `agy`
+/// expose completely different things — a status field versus a lock file and a
+/// history log — and the cockpit should not make the operator care which.
+pub struct Discovered {
+    /// Which agent it is, shown so the two are never confused.
+    pub agent: &'static str,
+    pub label: String,
+    /// The best available answer to "what is this one doing", already carrying
+    /// its own caveat: a status with an age, or when it was last asked something.
+    pub detail: String,
+    pub needs_you: bool,
+    /// Present only when the session runs in tmux — the one way to reach a
+    /// terminal Armada does not own.
+    pub tmux: Option<String>,
+    pub pid: Option<i32>,
 }
 
 #[cfg(test)]

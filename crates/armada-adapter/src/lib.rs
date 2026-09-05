@@ -7,4 +7,5 @@
 
 #![forbid(unsafe_code)]
 
+pub mod antigravity;
 pub mod claude_code;

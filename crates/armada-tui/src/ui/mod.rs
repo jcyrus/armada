@@ -373,35 +373,35 @@ fn fleet_row(session: &Session, selected: bool) -> Line<'static> {
 /// Rendered dim throughout, including when selected. These cannot be attached
 /// to, killed or gated, and looking as controllable as an owned vessel would
 /// invite exactly that mistake.
-fn external_row(
-    session: &armada_adapter::claude_code::ExternalSession,
-    selected: bool,
-) -> Line<'static> {
-    let (marker, marker_style) = match &session.status {
-        Some((s, _)) if s.needs_you() => (
+fn external_row(session: &crate::fleet::Discovered, selected: bool) -> Line<'static> {
+    let (marker, marker_style) = if session.needs_you {
+        (
             "!",
             Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        ),
-        Some(_) => ("◇", INFERRED),
-        None => ("◇", INFERRED),
-    };
-
-    // The status is a report the session left behind, not a heartbeat, so it
-    // is always shown with its age.
-    let status = match &session.status {
-        Some((s, age)) => format!("{} {}", s.label(), short_duration(*age)),
-        None => "no recent status".to_string(),
+        )
+    } else {
+        ("\u{25c7}", INFERRED)
     };
 
     Line::from(vec![
-        Span::styled(if selected { "▸" } else { " " }, Style::new().fg(ACCENT)),
-        Span::styled(format!("{marker} "), marker_style),
         Span::styled(
-            format!("{:<15} ", truncate(&session.label(), 15)),
+            if selected { "\u{25b8}" } else { " " },
+            Style::new().fg(ACCENT),
+        ),
+        Span::styled(format!("{marker} "), marker_style),
+        // The agent is named on every row: Claude and agy expose different
+        // things, and a row that hid which was which would invite the wrong
+        // expectations about what the cockpit can do with it.
+        Span::styled(
+            format!("{:<7}", session.agent),
+            Style::new().fg(Color::Blue),
+        ),
+        Span::styled(
+            format!("{:<15} ", truncate(&session.label, 15)),
             if selected { OBSERVED } else { INFERRED },
         ),
-        Span::styled(format!("{status:<18}"), INFERRED),
-        Span::styled(if session.tmux.is_some() { "tmux" } else { "" }, INFERRED),
+        Span::styled(session.detail.clone(), INFERRED),
+        Span::styled(if session.tmux.is_some() { "  tmux" } else { "" }, INFERRED),
     ])
 }
 
@@ -563,6 +563,15 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("Tab", "command"),
             ("⏎", "start"),
             ("Esc", "cancel"),
+        ],
+        _ if app.fleet().selected_external().is_some() => &[
+            ("n", "new"),
+            ("j/k", "select"),
+            // Not "attach": this leaves Armada, and Ctrl-] cannot bring you
+            // back from a session Armada does not own.
+            ("⏎", "jump (leaves armada)"),
+            ("g", "go to waiting"),
+            ("q", "quit"),
         ],
         _ => &[
             ("n", "new"),

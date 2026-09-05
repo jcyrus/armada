@@ -342,17 +342,28 @@ impl App {
     }
 
     fn attach(&mut self) -> io::Result<()> {
-        // A discovered session's terminal belongs to whoever started it. The
-        // most Armada can do is take you to it.
+        // A discovered session's terminal belongs to whoever started it, so this
+        // is a jump, not an attach: it moves your tmux client away from Armada
+        // and Ctrl-] will not bring you back, because Armada stops receiving
+        // your keystrokes the moment you leave. Say so, in the pane you land
+        // in, since that is the only place you will still be looking.
         if let Some(external) = self.fleet.selected_external() {
-            self.status = Some(match &external.tmux {
-                Some(pane) => match jump_to_tmux_pane(pane) {
-                    true => format!("switched to {} in tmux", external.label()),
-                    false => format!("could not switch to {}", external.label()),
-                },
-                None => format!(
-                    "{} is not in tmux — Armada cannot reach a terminal it did not start",
-                    external.label()
+            let label = external.label.clone();
+            self.status = Some(match (&external.tmux, tmux_pane()) {
+                (Some(pane), Some(home)) => {
+                    if jump_to_tmux_pane(pane, &home) {
+                        format!("jumped to {label} — tmux switch-client -t {home} to come back")
+                    } else {
+                        format!("could not switch to {label}")
+                    }
+                }
+                // Switching a tmux client we are not part of would move
+                // somebody else's view with no way for us to signpost a return.
+                (Some(_), None) => format!(
+                    "{label} is in tmux but Armada is not — run armada inside tmux to jump to it"
+                ),
+                (None, _) => format!(
+                    "{label} is not in tmux; Armada cannot reach a terminal it did not start"
                 ),
             });
             return Ok(());
@@ -483,9 +494,12 @@ impl App {
                 // that should be one keystroke away.
                 if let Some(external) = self.fleet.selected_external() {
                     self.status = Some(format!(
-                        "{} was not started by Armada — stop it in its own terminal (pid {})",
-                        external.label(),
-                        external.pid
+                        "{} was not started by Armada — stop it in its own terminal{}",
+                        external.label,
+                        external
+                            .pid
+                            .map(|p| format!(" (pid {p})"))
+                            .unwrap_or_default()
                     ));
                 } else {
                     match self.fleet.kill_selected() {
@@ -552,15 +566,33 @@ impl App {
     }
 }
 
-/// Move the user's tmux client to a pane.
+/// Armada's own tmux pane, if it is running inside tmux.
+fn tmux_pane() -> Option<String> {
+    std::env::var("TMUX_PANE").ok().filter(|s| !s.is_empty())
+}
+
+/// Move the user's tmux client to a pane, leaving a note on how to return.
 ///
 /// The registry records a pane as `session:@window.%pane`; the `%pane` id is
 /// globally unique in tmux, so it is the only part needed and the only part
 /// that stays valid if the window is moved.
-fn jump_to_tmux_pane(target: &str) -> bool {
+///
+/// The message matters as much as the switch. Once the client moves, Armada
+/// receives no further input — there is no key it can offer to bring you back,
+/// so the way back has to be written where you will be looking.
+fn jump_to_tmux_pane(target: &str, home_pane: &str) -> bool {
     let pane = target.rsplit('.').next().unwrap_or(target);
+    let switched = tmux(&["switch-client", "-t", pane]);
+    if switched {
+        let note = format!("armada: switch-client -t {home_pane} to return");
+        tmux(&["display-message", "-d", "4000", &note]);
+    }
+    switched
+}
+
+fn tmux(args: &[&str]) -> bool {
     std::process::Command::new("tmux")
-        .args(["switch-client", "-t", pane])
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

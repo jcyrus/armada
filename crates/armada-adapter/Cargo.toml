@@ -13,4 +13,6 @@ armada-core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# For flock: AGY marks a live conversation by holding a lock on a file.
+rustix = { version = "1", features = ["fs"] }
 tracing = { workspace = true }
