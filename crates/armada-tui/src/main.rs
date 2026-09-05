@@ -14,6 +14,7 @@ mod fleet;
 mod gate;
 mod hooks;
 mod input;
+mod install;
 mod ledger;
 mod notify;
 mod spawn;
@@ -30,6 +31,11 @@ armada — supervise every AI agent on this machine from one terminal
 
 USAGE:
     armada [OPTIONS]
+
+COMMANDS:
+    hooks install   Report every Claude Code session on this machine to Armada
+    hooks remove    Undo that
+    hooks status    Show whether it is installed
 
 OPTIONS:
     -h, --help      Show this help
@@ -52,9 +58,18 @@ WHEN A GATE IS OPEN:
 ";
 
 fn main() -> ExitCode {
-    // The cockpit takes no positional arguments; vessels are started from
-    // inside it, not from the command line.
-    if let Some(arg) = std::env::args().nth(1) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // `hooks` is the one thing Armada does to your machine rather than inside
+    // itself, so it is a command you run deliberately and can undo — never
+    // something the cockpit arranges on first start.
+    if args.first().map(String::as_str) == Some("hooks") {
+        return run_hooks(args.get(1).map(String::as_str));
+    }
+
+    // Otherwise the cockpit takes no positional arguments; vessels are started
+    // from inside it, not from the command line.
+    if let Some(arg) = args.into_iter().next() {
         match arg.as_str() {
             "-h" | "--help" => {
                 print!("{USAGE}");
@@ -78,6 +93,36 @@ fn main() -> ExitCode {
             // The guard has already restored the terminal by now, so this is
             // readable rather than smeared across a raw-mode screen.
             eprintln!("armada: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_hooks(action: Option<&str>) -> ExitCode {
+    let result = match action {
+        Some("install") => install::install(),
+        Some("remove") | Some("uninstall") => install::remove(),
+        Some("status") | None => Ok(install::status()),
+        Some(other) => {
+            eprintln!("armada hooks: unknown action: {other}");
+            eprintln!("expected: install, remove, status");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    match result {
+        Ok(report) => {
+            println!("{}", report.message);
+            println!("  settings: {}", report.settings.display());
+            if action == Some("install") {
+                println!();
+                println!("Every Claude Code session now reports to the cockpit while it is");
+                println!("running, and no-ops when it is not. Undo with: armada hooks remove");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("armada hooks: {e}");
             ExitCode::FAILURE
         }
     }

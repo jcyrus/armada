@@ -167,7 +167,7 @@ impl HookServer {
         // answer a gate.
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
 
-        let path = dir.join(format!("{}.sock", std::process::id()));
+        let path = choose_socket_path(&dir);
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
@@ -200,7 +200,38 @@ impl Drop for HookServer {
     }
 }
 
-fn socket_dir() -> std::io::Result<PathBuf> {
+/// The socket a globally installed hook expects to find.
+///
+/// A hook installed into the user's settings runs for **every** Claude session,
+/// including ones Armada never started, so it cannot be told a per-cockpit
+/// path at spawn time the way an injected hook can. A well-known name is what
+/// makes a global install possible at all.
+pub fn well_known_socket(dir: &Path) -> PathBuf {
+    dir.join("cockpit.sock")
+}
+
+/// Prefer the well-known path; fall back to a per-process one if another
+/// cockpit already holds it.
+///
+/// A socket file left behind by a crashed cockpit is indistinguishable from a
+/// live one by existence alone, so liveness is decided by trying to connect:
+/// refused means stale, and stale files are removed rather than worked around.
+fn choose_socket_path(dir: &Path) -> PathBuf {
+    let preferred = well_known_socket(dir);
+    if !preferred.exists() {
+        return preferred;
+    }
+    match UnixStream::connect(&preferred) {
+        // Somebody is listening: another cockpit owns the well-known name.
+        Ok(_) => dir.join(format!("{}.sock", std::process::id())),
+        Err(_) => {
+            let _ = std::fs::remove_file(&preferred);
+            preferred
+        }
+    }
+}
+
+pub fn socket_dir() -> std::io::Result<PathBuf> {
     // The uid comes from the home directory's owner rather than a libc call, so
     // this stays in safe std.
     let uid = std::env::var_os("HOME")

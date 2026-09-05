@@ -56,6 +56,27 @@ It renders through the keyframe/delta codec rather than piping the PTY straight
 to stdout, so it doubles as an end-to-end check that the frame stream can drive
 a real terminal. `Ctrl-]` quits, terminating the vessel and its process group.
 
+## Seeing sessions Armada did not start
+
+The cockpit discovers Claude Code and `agy` sessions running anywhere on the
+machine and lists them alongside its own vessels. That needs no configuration:
+both agents already publish enough to find them.
+
+Discovered sessions are **observe-only** — Armada cannot attach to a terminal it
+did not create, and does not pretend otherwise. To give them real states,
+activity and gates, install the hook:
+
+```bash
+armada hooks install    # every Claude Code session reports to the cockpit
+armada hooks status
+armada hooks remove     # undo
+```
+
+This edits `~/.claude/settings.json`, which is why it is a command you run
+rather than something the cockpit arranges on first start. It **merges** with
+hooks you already have, backs the file up first, and removing it restores the
+file exactly. The hook no-ops when the cockpit is not running.
+
 ## License
 
 Dual-licensed under either of
