@@ -73,13 +73,11 @@ pub fn discover_in(presence_dir: &Path, history: &Path) -> Vec<AgySession> {
         })
         .collect();
 
-    // Stable, oldest activity first, so the list does not reshuffle while
-    // somebody is reading it.
-    out.sort_by(|a, b| {
-        a.last_activity_ms
-            .cmp(&b.last_activity_ms)
-            .then_with(|| a.conversation_id.cmp(&b.conversation_id))
-    });
+    // Ordered by conversation id, which never changes for the life of a
+    // session. Sorting by last activity would be more useful to read once and
+    // wrong to live with: the key moves every time somebody types, so rows
+    // would swap places under the cursor of whoever is looking at them.
+    out.sort_by(|a, b| a.conversation_id.cmp(&b.conversation_id));
     out
 }
 
@@ -320,25 +318,36 @@ mod tests {
     }
 
     #[test]
-    fn ordering_is_stable() {
+    fn ordering_does_not_change_when_a_session_is_used() {
+        // Ordering on last activity would reshuffle rows under the cursor of
+        // whoever is reading the fleet, which is worse than being unsorted.
         let fx = Fixture::new("order");
-        let _a = fx.hold("a");
-        let _b = fx.hold("b");
+        let _a = fx.hold("aaa");
+        let _b = fx.hold("bbb");
         fx.history(&[
-            r#"{"conversationId":"a","display":"x","timestamp":"200"}"#,
-            r#"{"conversationId":"b","display":"y","timestamp":"100"}"#,
+            r#"{"conversationId":"aaa","display":"x","timestamp":"200"}"#,
+            r#"{"conversationId":"bbb","display":"y","timestamp":"100"}"#,
         ]);
-        let ids: Vec<_> = fx
+        let before: Vec<_> = fx
             .discover()
             .into_iter()
             .map(|s| s.conversation_id)
             .collect();
-        assert_eq!(ids, vec!["b", "a"], "oldest activity first");
-        let again: Vec<_> = fx
+        assert_eq!(before, vec!["aaa", "bbb"]);
+
+        // "bbb" becomes the most recently used; the order must not move.
+        fx.history(&[
+            r#"{"conversationId":"aaa","display":"x","timestamp":"200"}"#,
+            r#"{"conversationId":"bbb","display":"y","timestamp":"9999"}"#,
+        ]);
+        let after: Vec<_> = fx
             .discover()
             .into_iter()
             .map(|s| s.conversation_id)
             .collect();
-        assert_eq!(ids, again);
+        assert_eq!(
+            before, after,
+            "a session being used must not move it in the list"
+        );
     }
 }
