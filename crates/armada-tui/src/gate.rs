@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use armada_core::VesselId;
-
 use crate::hooks::HookRequest;
 
 /// How long a gate waits for a decision before deciding for you.
@@ -119,7 +117,9 @@ pub enum Decision {
 
 /// A tool call held while it waits for a human.
 pub struct Gate {
-    pub vessel: VesselId,
+    /// Whatever identifies the session this belongs to — a vessel id for one
+    /// Armada started, a session id for one it merely discovered.
+    pub vessel: String,
     pub label: String,
     pub tool: String,
     pub summary: String,
@@ -199,7 +199,7 @@ impl GateRegistry {
     /// place: the caller always ends up answering exactly once.
     pub fn open(
         &mut self,
-        vessel: VesselId,
+        vessel: String,
         label: String,
         tool: String,
         summary: Option<String>,

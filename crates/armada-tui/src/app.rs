@@ -8,7 +8,7 @@ use crossterm::terminal::{Clear, ClearType, EnterAlternateScreen, LeaveAlternate
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
-use crate::fleet::Fleet;
+use crate::fleet::{Fleet, HookTarget};
 use crate::gate::{Decision, GateRegistry};
 use crate::hooks::{HookEvent, HookServer};
 use crate::input::{InputReader, Key, KeyDecoder};
@@ -195,37 +195,33 @@ impl App {
 
         for request in requests {
             let event = request.event.clone();
-            let vessel = self.fleet.apply_hook(&event);
+            let target = self.fleet.apply_hook(&event);
 
-            // A risky tool call is held rather than answered, until someone
-            // decides. Everything else is answered immediately.
-            let unheld = match (&event, &vessel) {
+            // Gates apply to every session that reports, not only the ones
+            // Armada started — that is the whole point of installing the hook
+            // globally. A risky call is held; everything else is answered now.
+            let subject = match &target {
+                HookTarget::Owned { id, label } => Some((id.to_string(), label.clone())),
+                HookTarget::Discovered { id, label } => Some((id.clone(), label.clone())),
+                HookTarget::Unknown => None,
+            };
+
+            let unheld = match (&event, subject) {
                 (
                     HookEvent::PreToolUse {
                         tool_name, summary, ..
                     },
-                    Some(id),
-                ) => {
-                    let label = self
-                        .fleet
-                        .get(id)
-                        .map(|s| s.label.clone())
-                        .unwrap_or_default();
-                    self.gates.open(
-                        id.clone(),
-                        label,
-                        tool_name.clone(),
-                        summary.clone(),
-                        request,
-                    )
-                }
+                    Some((vessel, label)),
+                ) => self
+                    .gates
+                    .open(vessel, label, tool_name.clone(), summary.clone(), request),
                 _ => Some(request),
             };
             if let Some(request) = unheld {
                 request.allow();
             }
 
-            if vessel.is_none() {
+            if matches!(target, HookTarget::Unknown) {
                 continue;
             }
             if let HookEvent::PreToolUse { .. } = event
@@ -268,7 +264,7 @@ impl App {
         let vessel = self
             .gates
             .current()
-            .map(|g| g.vessel.to_string())
+            .map(|g| g.vessel.clone())
             .unwrap_or_default();
         let Some(resolved) = self.gates.resolve_current(decision) else {
             return;

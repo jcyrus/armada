@@ -371,10 +371,13 @@ fn fleet_row(session: &Session, selected: bool) -> Line<'static> {
 /// A session Armada did not start.
 ///
 /// Rendered dim throughout, including when selected. These cannot be attached
-/// to, killed or gated, and looking as controllable as an owned vessel would
-/// invite exactly that mistake.
+/// to or killed — Armada does not own their terminal — and looking as
+/// controllable as an owned vessel would invite exactly that mistake.
+///
+/// They *can* be gated, once `armada hooks install` has run: a gate travels
+/// over the hook socket and needs no terminal at all.
 fn external_row(session: &crate::fleet::Discovered, selected: bool) -> Line<'static> {
-    let (marker, marker_style) = if session.needs_you {
+    let (marker, marker_style) = if session.needs_you() {
         (
             "!",
             Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
@@ -400,7 +403,7 @@ fn external_row(session: &crate::fleet::Discovered, selected: bool) -> Line<'sta
             format!("{:<15} ", truncate(&session.label, 15)),
             if selected { OBSERVED } else { INFERRED },
         ),
-        Span::styled(session.detail.clone(), INFERRED),
+        Span::styled(session.detail(), INFERRED),
         Span::styled(if session.tmux.is_some() { "  tmux" } else { "" }, INFERRED),
     ])
 }

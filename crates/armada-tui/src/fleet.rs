@@ -115,7 +115,7 @@ pub struct Session {
 
 /// The last thing a hook reported about a session.
 #[derive(Debug, Clone)]
-enum Observed {
+pub enum Observed {
     Running {
         tool: String,
         summary: Option<String>,
@@ -126,6 +126,20 @@ enum Observed {
     Attention {
         message: Option<String>,
     },
+}
+
+impl Observed {
+    fn label(&self) -> String {
+        match self {
+            Self::Running { tool, .. } => format!("running {tool}"),
+            Self::Waiting { .. } => "WAITING".into(),
+            Self::Attention { .. } => "NEEDS YOU".into(),
+        }
+    }
+
+    fn needs_you(&self) -> bool {
+        matches!(self, Self::Waiting { .. } | Self::Attention { .. })
+    }
 }
 
 impl Session {
@@ -202,6 +216,12 @@ pub struct Fleet {
     /// Armada can discover. Read-only: their terminals belong to whoever
     /// started them.
     external: Vec<Discovered>,
+    /// Hook-reported state for sessions Armada did not start, by session id.
+    ///
+    /// A globally installed hook reports for every session on the machine, and
+    /// this is what those reports become. Without it the events arrive and are
+    /// thrown away, which is exactly what installing the hook is meant to fix.
+    external_observed: HashMap<String, Observed>,
     last_discovery: Option<Instant>,
 }
 
@@ -218,6 +238,7 @@ impl Fleet {
             hook_binary: None,
             hook_socket: None,
             external: Vec::new(),
+            external_observed: HashMap::new(),
             last_discovery: None,
         }
     }
@@ -422,26 +443,60 @@ impl Fleet {
     }
 
     /// Apply a hook event. Returns the vessel it belonged to, if any.
-    pub fn apply_hook(&mut self, event: &HookEvent) -> Option<VesselId> {
-        let id = self.by_session.get(event.session_id())?.clone();
-        let session = self.sessions.get_mut(&id)?;
+    pub fn apply_hook(&mut self, event: &HookEvent) -> HookTarget {
+        let observed = self.observed_for(event);
 
-        session.observed = match event {
-            HookEvent::PreToolUse {
+        // A session Armada started: update the vessel directly.
+        if let Some(id) = self.by_session.get(event.session_id()).cloned()
+            && let Some(session) = self.sessions.get_mut(&id)
+        {
+            if let HookEvent::PreToolUse {
                 tool_name, summary, ..
-            } => {
-                // Hooks are the activity panel's real source; see
-                // Activity::record_tool for why the transcript cannot be.
-                // For the `Skill` tool the summary is the skill name.
+            } = event
+            {
                 let skill = (tool_name == "Skill")
                     .then_some(summary.as_deref())
                     .flatten();
                 session.activity.record_tool(tool_name, skill);
-                Some(Observed::Running {
-                    tool: tool_name.clone(),
-                    summary: summary.clone(),
-                })
             }
+            session.observed = observed;
+            let label = session.label.clone();
+            return HookTarget::Owned { id, label };
+        }
+
+        // Otherwise it is a session we merely discovered. Keep its state
+        // anyway: with a global hook installed these are most of them.
+        let sid = event.session_id().to_string();
+        match observed {
+            Some(o) => {
+                self.external_observed.insert(sid.clone(), o);
+            }
+            None => {
+                self.external_observed.remove(&sid);
+            }
+        }
+        let label = self
+            .external
+            .iter()
+            .find(|e| e.id == sid)
+            .map(|e| e.label.clone());
+        match label {
+            Some(label) => HookTarget::Discovered { id: sid, label },
+            // Reported before discovery has caught up with it. The state is
+            // already stored, so the next refresh will show it.
+            None => HookTarget::Unknown,
+        }
+    }
+
+    /// What a hook event says about a session's state.
+    fn observed_for(&self, event: &HookEvent) -> Option<Observed> {
+        match event {
+            HookEvent::PreToolUse {
+                tool_name, summary, ..
+            } => Some(Observed::Running {
+                tool: tool_name.clone(),
+                summary: summary.clone(),
+            }),
             // The tool finished but the turn has not: fall back to inference
             // rather than claiming to know what happens next.
             HookEvent::PostToolUse { .. } => None,
@@ -453,9 +508,8 @@ impl Fleet {
             }),
             // You answered, so it is no longer waiting on you.
             HookEvent::UserPrompt { .. } => None,
-            HookEvent::Other { .. } => session.observed.clone(),
-        };
-        Some(id)
+            HookEvent::Other { .. } => None,
+        }
     }
 
     /// How many things in the fleet are waiting on a human, owned or not.
@@ -472,7 +526,7 @@ impl Fleet {
                     .is_some_and(|s| s.state().needs_you())
             })
             .count();
-        owned + self.external.iter().filter(|e| e.needs_you).count()
+        owned + self.external.iter().filter(|e| e.needs_you()).count()
     }
 
     /// Move the selection to the next vessel that wants something, wrapping.
@@ -491,7 +545,7 @@ impl Fleet {
                 None => self
                     .external
                     .get(i - self.order.len())
-                    .is_some_and(|e| e.needs_you),
+                    .is_some_and(|e| e.needs_you()),
             };
             if wants {
                 self.select_index(i);
@@ -539,11 +593,12 @@ impl Fleet {
                 label: e.label(),
                 // The status is a report, not a heartbeat, so it always
                 // carries its age; discovery drops it entirely once stale.
-                detail: match &e.status {
+                status: match &e.status {
                     Some((s, age)) => format!("{} {}", s.label(), short_duration(*age)),
                     None => "no recent status".into(),
                 },
-                needs_you: e.needs_you(),
+                status_needs_you: e.needs_you(),
+                reported: None,
                 tmux: e.tmux.clone(),
                 pid: Some(e.pid),
             })
@@ -555,22 +610,36 @@ impl Fleet {
             label: a.label(),
             // agy publishes no status at all, so the honest signal is when it
             // was last asked to do something.
-            detail: match a.idle_for() {
+            status: match a.idle_for() {
                 Some(d) => format!("last ask {}", short_duration(d)),
                 None => "no recent activity".into(),
             },
-            needs_you: false,
+            status_needs_you: false,
+            reported: None,
             tmux: None,
             pid: None,
         }));
 
         self.external = found;
+        self.apply_reports();
         self.reconcile_selection();
+    }
+
+    /// Copy hook reports onto the rows they belong to.
+    ///
+    /// Runs every tick rather than only at discovery: discovery is on a three
+    /// second interval, and a session that has just stopped to ask you a
+    /// question should not spend those three seconds still claiming to be busy.
+    fn apply_reports(&mut self) {
+        for row in &mut self.external {
+            row.reported = self.external_observed.get(&row.id).cloned();
+        }
     }
 
     /// Refresh derived state: output liveness, exit status, transcript events.
     pub fn tick(&mut self) {
         self.refresh_external();
+        self.apply_reports();
         for id in &self.order {
             let Some(session) = self.sessions.get_mut(id) else {
                 continue;
@@ -715,14 +784,38 @@ pub struct Discovered {
     /// cursor can point at a row by identity rather than by position.
     pub id: String,
     pub label: String,
-    /// The best available answer to "what is this one doing", already carrying
-    /// its own caveat: a status with an age, or when it was last asked something.
-    pub detail: String,
-    pub needs_you: bool,
+    /// What discovery alone could tell: a registry status with an age, or when
+    /// the session was last asked something. Read through [`Self::detail`],
+    /// which prefers a hook report when there is one.
+    pub status: String,
+    status_needs_you: bool,
+    /// The last thing a hook said about this session, if Armada's hook is
+    /// installed globally and this session has run a tool since.
+    pub reported: Option<Observed>,
     /// Present only when the session runs in tmux — the one way to reach a
     /// terminal Armada does not own.
     pub tmux: Option<String>,
     pub pid: Option<i32>,
+}
+
+impl Discovered {
+    /// The best available answer to "what is this one doing".
+    ///
+    /// A hook report is first-hand and outranks the registry's status field,
+    /// which is a leftover that nothing refreshes when a session goes quiet.
+    pub fn detail(&self) -> String {
+        match &self.reported {
+            Some(o) => o.label(),
+            None => self.status.clone(),
+        }
+    }
+
+    pub fn needs_you(&self) -> bool {
+        match &self.reported {
+            Some(o) => o.needs_you(),
+            None => self.status_needs_you,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -781,11 +874,111 @@ mod tests {
             agent,
             id: id.into(),
             label: id.into(),
-            detail: String::new(),
-            needs_you: false,
+            status: "no recent status".into(),
+            status_needs_you: false,
+            reported: None,
             tmux: None,
             pid: None,
         }
+    }
+
+    fn stop_hook(session_id: &str) -> HookEvent {
+        HookEvent::Stop {
+            session_id: session_id.into(),
+            last_message: None,
+        }
+    }
+
+    #[test]
+    fn a_hook_from_a_session_armada_did_not_start_still_lands() {
+        // The whole point of `armada hooks install`. Before this, `apply_hook`
+        // looked the session up in `by_session` — which only ever holds what
+        // Armada spawned — and returned None, so every event from every other
+        // session on the machine was received and thrown away.
+        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        fleet.external = vec![discovered("claude", "sid-1")];
+
+        let target = fleet.apply_hook(&stop_hook("sid-1"));
+        assert!(
+            matches!(&target, HookTarget::Discovered { id, .. } if id == "sid-1"),
+            "a discovered session must be reported as the event's target so a \
+             gate can be opened for it"
+        );
+
+        fleet.apply_reports();
+        let row = &fleet.external[0];
+        assert_eq!(row.detail(), "WAITING");
+        assert!(
+            row.needs_you(),
+            "and it must count toward the attention tally"
+        );
+        assert_eq!(fleet.needing_attention(), 1);
+    }
+
+    #[test]
+    fn a_hook_report_outranks_the_registry_status() {
+        // The registry `status` field is a leftover, not a heartbeat: a session
+        // that stopped to ask a question still reads "busy 3s" there forever.
+        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        let mut row = discovered("claude", "sid-1");
+        row.status = "busy 3s".into();
+        fleet.external = vec![row];
+        assert_eq!(fleet.external[0].detail(), "busy 3s");
+
+        fleet.apply_hook(&stop_hook("sid-1"));
+        fleet.apply_reports();
+        assert_eq!(fleet.external[0].detail(), "WAITING");
+    }
+
+    #[test]
+    fn answering_a_discovered_session_clears_its_report() {
+        // Otherwise the row keeps claiming to need you after you have replied,
+        // and the attention counter never comes back down.
+        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        fleet.external = vec![discovered("claude", "sid-1")];
+
+        fleet.apply_hook(&stop_hook("sid-1"));
+        fleet.apply_reports();
+        assert!(fleet.external[0].needs_you());
+
+        fleet.apply_hook(&HookEvent::UserPrompt {
+            session_id: "sid-1".into(),
+        });
+        fleet.apply_reports();
+        assert!(!fleet.external[0].needs_you());
+        assert_eq!(fleet.external[0].detail(), "no recent status");
+    }
+
+    #[test]
+    fn a_report_that_arrives_before_discovery_is_not_lost() {
+        // Discovery runs every three seconds; a hook fires the instant a tool
+        // does. Dropping the report because the row does not exist yet would
+        // lose the first event of every new session on the machine.
+        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        assert!(matches!(
+            fleet.apply_hook(&stop_hook("sid-1")),
+            HookTarget::Unknown
+        ));
+
+        fleet.external = vec![discovered("claude", "sid-1")];
+        fleet.apply_reports();
+        assert_eq!(fleet.external[0].detail(), "WAITING");
+    }
+
+    #[test]
+    fn reports_land_on_the_session_that_sent_them() {
+        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        fleet.external = vec![discovered("claude", "sid-1"), discovered("claude", "sid-2")];
+
+        fleet.apply_hook(&HookEvent::PreToolUse {
+            session_id: "sid-2".into(),
+            tool_name: "Bash".into(),
+            summary: Some("cargo test".into()),
+        });
+        fleet.apply_reports();
+
+        assert_eq!(fleet.external[0].detail(), "no recent status");
+        assert_eq!(fleet.external[1].detail(), "running Bash");
     }
 
     #[test]
@@ -892,4 +1085,18 @@ impl Discovered {
     fn key(&self) -> String {
         format!("{}:{}", self.agent, self.id)
     }
+}
+
+/// Which session a hook event turned out to belong to.
+pub enum HookTarget {
+    Owned {
+        id: VesselId,
+        label: String,
+    },
+    Discovered {
+        id: String,
+        label: String,
+    },
+    /// Reported by a session discovery has not listed yet.
+    Unknown,
 }
