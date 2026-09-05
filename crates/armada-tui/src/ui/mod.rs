@@ -6,7 +6,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 
 use crate::app::{App, Mode, short_id};
 use crate::fleet::short_duration as dur;
-use crate::fleet::{Session, SessionState, short_duration};
+use crate::fleet::{FleetItem, Session, SessionState, short_duration};
 use crate::spawn::{Field, SpawnPrompt};
 
 /// Dim, for anything the cockpit inferred rather than observed.
@@ -175,8 +175,12 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         Span::raw("  "),
     ];
 
-    if total == 0 {
-        spans.push(Span::styled("no vessels", INFERRED));
+    let discovered = fleet.items().len() - total;
+
+    if total == 0 && discovered == 0 {
+        spans.push(Span::styled("no agents", INFERRED));
+    } else if total == 0 {
+        spans.push(Span::styled(format!("{discovered} discovered"), OBSERVED));
     } else {
         spans.push(Span::styled(
             format!("{total} vessel{}", if total == 1 { "" } else { "s" }),
@@ -187,10 +191,16 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
             format!("{} running", fleet.running()),
             Style::new().fg(Color::Green),
         ));
+        if discovered > 0 {
+            spans.push(Span::styled("  ·  ", INFERRED));
+            spans.push(Span::styled(format!("{discovered} discovered"), OBSERVED));
+        }
+    }
 
+    {
         // The number that matters when you are supervising rather than
         // watching: how many are actually waiting on you.
-        let waiting = fleet.needing_attention().len();
+        let waiting = fleet.needing_attention();
         if waiting > 0 {
             spans.push(Span::styled("  ·  ", INFERRED));
             spans.push(Span::styled(
@@ -306,13 +316,24 @@ fn draw_fleet(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    let rows: Vec<Line> = fleet
-        .ids()
-        .iter()
-        .enumerate()
-        .filter_map(|(i, id)| fleet.get(id).map(|s| (i, s)))
-        .map(|(i, session)| fleet_row(session, i == fleet.selected_index()))
-        .collect();
+    let mut rows: Vec<Line> = Vec::new();
+    let owned_count = fleet.ids().len();
+
+    for (i, item) in fleet.items().into_iter().enumerate() {
+        // A visual break before the sessions Armada does not control, so the
+        // two are never mistaken for one another.
+        if i == owned_count && !fleet.owned_is_empty() {
+            rows.push(Line::from(Span::styled(
+                "── elsewhere on this machine ──",
+                INFERRED,
+            )));
+        }
+        let selected = i == fleet.selected_index();
+        rows.push(match item {
+            FleetItem::Owned(session) => fleet_row(session, selected),
+            FleetItem::External(session) => external_row(session, selected),
+        });
+    }
 
     frame.render_widget(Paragraph::new(rows).block(block), area);
 }
@@ -330,7 +351,10 @@ fn fleet_row(session: &Session, selected: bool) -> Line<'static> {
     Line::from(vec![
         Span::styled(if selected { "▸" } else { " " }, Style::new().fg(ACCENT)),
         Span::styled(format!("{marker} "), marker_style),
-        Span::styled(format!("{:<14}", truncate(&session.label, 14)), label_style),
+        Span::styled(
+            format!("{:<15} ", truncate(&session.label, 15)),
+            label_style,
+        ),
         // The state is inferred, so it stays dim regardless of selection.
         Span::styled(
             format!("{:<12}", state.label()),
@@ -341,6 +365,43 @@ fn fleet_row(session: &Session, selected: bool) -> Line<'static> {
             },
         ),
         Span::styled(short_duration(session.uptime()), INFERRED),
+    ])
+}
+
+/// A session Armada did not start.
+///
+/// Rendered dim throughout, including when selected. These cannot be attached
+/// to, killed or gated, and looking as controllable as an owned vessel would
+/// invite exactly that mistake.
+fn external_row(
+    session: &armada_adapter::claude_code::ExternalSession,
+    selected: bool,
+) -> Line<'static> {
+    let (marker, marker_style) = match &session.status {
+        Some((s, _)) if s.needs_you() => (
+            "!",
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ),
+        Some(_) => ("◇", INFERRED),
+        None => ("◇", INFERRED),
+    };
+
+    // The status is a report the session left behind, not a heartbeat, so it
+    // is always shown with its age.
+    let status = match &session.status {
+        Some((s, age)) => format!("{} {}", s.label(), short_duration(*age)),
+        None => "no recent status".to_string(),
+    };
+
+    Line::from(vec![
+        Span::styled(if selected { "▸" } else { " " }, Style::new().fg(ACCENT)),
+        Span::styled(format!("{marker} "), marker_style),
+        Span::styled(
+            format!("{:<15} ", truncate(&session.label(), 15)),
+            if selected { OBSERVED } else { INFERRED },
+        ),
+        Span::styled(format!("{status:<18}"), INFERRED),
+        Span::styled(if session.tmux.is_some() { "tmux" } else { "" }, INFERRED),
     ])
 }
 

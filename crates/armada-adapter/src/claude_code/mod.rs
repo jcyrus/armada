@@ -12,9 +12,14 @@
 //! cost. Stopping it before it acts needs hooks.
 
 mod activity;
+mod sessions;
 mod transcript;
 
 pub use activity::{Activity, ToolKind, Usage};
+pub use sessions::{
+    ExternalSession, ReportedStatus, STATUS_FRESH, SessionKind, default_sessions_dir, discover,
+    discover_in,
+};
 pub use transcript::{TranscriptEvent, TranscriptReader, default_projects_dir};
 
 /// Mint a session id to pass to `claude --session-id`.

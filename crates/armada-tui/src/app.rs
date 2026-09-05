@@ -342,6 +342,22 @@ impl App {
     }
 
     fn attach(&mut self) -> io::Result<()> {
+        // A discovered session's terminal belongs to whoever started it. The
+        // most Armada can do is take you to it.
+        if let Some(external) = self.fleet.selected_external() {
+            self.status = Some(match &external.tmux {
+                Some(pane) => match jump_to_tmux_pane(pane) {
+                    true => format!("switched to {} in tmux", external.label()),
+                    false => format!("could not switch to {}", external.label()),
+                },
+                None => format!(
+                    "{} is not in tmux — Armada cannot reach a terminal it did not start",
+                    external.label()
+                ),
+            });
+            return Ok(());
+        }
+
         let Some(id) = self.fleet.selected_id() else {
             self.status = Some("no vessel selected".into());
             return Ok(());
@@ -462,14 +478,30 @@ impl App {
                     self.status = Some("no vessel is waiting on you".into());
                 }
             }
-            Key::Char('x') => match self.fleet.kill_selected() {
-                Some(id) => self.status = Some(format!("killed {}", short_id(&id))),
-                None => self.status = Some("no vessel selected".into()),
-            },
-            Key::Char('d') => match self.fleet.dismiss_selected() {
-                Some(_) => {}
-                None => self.status = Some("only finished vessels can be dismissed".into()),
-            },
+            Key::Char('x') => {
+                // Killing somebody else's session from a list is not something
+                // that should be one keystroke away.
+                if let Some(external) = self.fleet.selected_external() {
+                    self.status = Some(format!(
+                        "{} was not started by Armada — stop it in its own terminal (pid {})",
+                        external.label(),
+                        external.pid
+                    ));
+                } else {
+                    match self.fleet.kill_selected() {
+                        Some(id) => self.status = Some(format!("killed {}", short_id(&id))),
+                        None => self.status = Some("no vessel selected".into()),
+                    }
+                }
+            }
+            Key::Char('d') => {
+                if self.fleet.selected_external().is_some() {
+                    self.status =
+                        Some("discovered sessions disappear on their own when they exit".into());
+                } else if self.fleet.dismiss_selected().is_none() {
+                    self.status = Some("only finished vessels can be dismissed".into());
+                }
+            }
             Key::Enter => {
                 if let Err(e) = self.attach() {
                     self.status = Some(format!("attach failed: {e}"));
@@ -518,6 +550,22 @@ impl App {
         }
         Ok(())
     }
+}
+
+/// Move the user's tmux client to a pane.
+///
+/// The registry records a pane as `session:@window.%pane`; the `%pane` id is
+/// globally unique in tmux, so it is the only part needed and the only part
+/// that stays valid if the window is moved.
+fn jump_to_tmux_pane(target: &str) -> bool {
+    let pane = target.rsplit('.').next().unwrap_or(target);
+    std::process::Command::new("tmux")
+        .args(["switch-client", "-t", pane])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// The hook shim, which lives beside the cockpit binary.

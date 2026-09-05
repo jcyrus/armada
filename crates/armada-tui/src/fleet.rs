@@ -2,11 +2,20 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use armada_adapter::claude_code::{Activity, TranscriptReader, mint_session_id};
+use armada_adapter::claude_code::{
+    Activity, ExternalSession, TranscriptReader, discover, mint_session_id,
+};
 use armada_core::{ExitReason, Geometry, VesselId};
 use armada_pty::{SharedGrid, Vessel, VesselRegistry, VesselSpec};
 
 use crate::hooks::HookEvent;
+
+/// How often to re-read Claude Code's session registry.
+///
+/// Slower than the render tick on purpose: this is a directory of small files,
+/// and re-reading it 20 times a second to watch for a session that appears
+/// every few minutes would be pure waste.
+const DISCOVERY_INTERVAL: Duration = Duration::from_secs(3);
 
 /// Output seen more recently than this counts as "working".
 const WORKING_WINDOW: Duration = Duration::from_millis(750);
@@ -181,6 +190,10 @@ pub struct Fleet {
     geometry: Geometry,
     hook_binary: Option<PathBuf>,
     hook_socket: Option<PathBuf>,
+    /// Claude Code sessions running elsewhere on this machine. Read-only:
+    /// their terminals belong to whoever started them.
+    external: Vec<ExternalSession>,
+    last_discovery: Option<Instant>,
 }
 
 impl Fleet {
@@ -194,10 +207,16 @@ impl Fleet {
             geometry,
             hook_binary: None,
             hook_socket: None,
+            external: Vec::new(),
+            last_discovery: None,
         }
     }
 
     pub fn is_empty(&self) -> bool {
+        self.order.is_empty() && self.external.is_empty()
+    }
+
+    pub fn owned_is_empty(&self) -> bool {
         self.order.is_empty()
     }
 
@@ -217,6 +236,11 @@ impl Fleet {
         self.sessions.get(id)
     }
 
+    /// The selected vessel, if the selection is on one Armada owns.
+    ///
+    /// Returns `None` when a discovered session is selected: those cannot be
+    /// attached to, killed, or gated, and quietly acting on the wrong one would
+    /// be worse than doing nothing.
     pub fn selected(&self) -> Option<&Session> {
         self.order.get(self.selected).and_then(|id| self.get(id))
     }
@@ -225,15 +249,29 @@ impl Fleet {
         self.order.get(self.selected).cloned()
     }
 
+    /// The selected discovered session, if the selection is on one.
+    pub fn selected_external(&self) -> Option<&ExternalSession> {
+        self.selected
+            .checked_sub(self.order.len())
+            .and_then(|i| self.external.get(i))
+    }
+
+    /// Total rows in the fleet list: owned vessels plus discovered sessions.
+    fn row_count(&self) -> usize {
+        self.order.len() + self.external.len()
+    }
+
     pub fn select_next(&mut self) {
-        if !self.order.is_empty() {
-            self.selected = (self.selected + 1) % self.order.len();
+        let n = self.row_count();
+        if n > 0 {
+            self.selected = (self.selected + 1) % n;
         }
     }
 
     pub fn select_prev(&mut self) {
-        if !self.order.is_empty() {
-            self.selected = (self.selected + self.order.len() - 1) % self.order.len();
+        let n = self.row_count();
+        if n > 0 {
+            self.selected = (self.selected + n - 1) % n;
         }
     }
 
@@ -353,17 +391,21 @@ impl Fleet {
         Some(id)
     }
 
-    /// Vessels currently waiting on a human.
-    pub fn needing_attention(&self) -> Vec<VesselId> {
-        self.order
+    /// How many things in the fleet are waiting on a human, owned or not.
+    ///
+    /// Discovered sessions count: a session waiting in another window is
+    /// exactly as much your problem as one Armada started.
+    pub fn needing_attention(&self) -> usize {
+        let owned = self
+            .order
             .iter()
             .filter(|id| {
                 self.sessions
                     .get(*id)
                     .is_some_and(|s| s.state().needs_you())
             })
-            .cloned()
-            .collect()
+            .count();
+        owned + self.external.iter().filter(|e| e.needs_you()).count()
     }
 
     /// Move the selection to the next vessel that wants something, wrapping.
@@ -371,17 +413,20 @@ impl Fleet {
     /// The list itself is deliberately never reordered: shuffling rows under
     /// the cursor while someone is reading them is worse than making them jump.
     pub fn select_next_needing_attention(&mut self) -> bool {
-        let n = self.order.len();
+        let n = self.row_count();
         if n == 0 {
             return false;
         }
         for offset in 1..=n {
             let i = (self.selected + offset) % n;
-            if self
-                .sessions
-                .get(&self.order[i])
-                .is_some_and(|s| s.state().needs_you())
-            {
+            let wants = match self.order.get(i) {
+                Some(id) => self.sessions.get(id).is_some_and(|s| s.state().needs_you()),
+                None => self
+                    .external
+                    .get(i - self.order.len())
+                    .is_some_and(ExternalSession::needs_you),
+            };
+            if wants {
                 self.selected = i;
                 return true;
             }
@@ -389,8 +434,44 @@ impl Fleet {
         false
     }
 
+    /// Everything in the fleet, owned first, then discovered.
+    pub fn items(&self) -> Vec<FleetItem<'_>> {
+        let mut items: Vec<FleetItem> = self
+            .order
+            .iter()
+            .filter_map(|id| self.sessions.get(id))
+            .map(FleetItem::Owned)
+            .collect();
+        items.extend(self.external.iter().map(FleetItem::External));
+        items
+    }
+
+    fn refresh_external(&mut self) {
+        let due = self
+            .last_discovery
+            .is_none_or(|t| t.elapsed() >= DISCOVERY_INTERVAL);
+        if !due {
+            return;
+        }
+        self.last_discovery = Some(Instant::now());
+
+        // Armada mints the session id for what it spawns, so its own vessels
+        // are excluded exactly rather than guessed at.
+        let owned: std::collections::HashSet<&str> = self
+            .sessions
+            .values()
+            .filter_map(|s| s.session_id.as_deref())
+            .collect();
+
+        self.external = discover(armada_pty::is_alive)
+            .into_iter()
+            .filter(|e| !owned.contains(e.session_id.as_str()))
+            .collect();
+    }
+
     /// Refresh derived state: output liveness, exit status, transcript events.
     pub fn tick(&mut self) {
+        self.refresh_external();
         for id in &self.order {
             let Some(session) = self.sessions.get_mut(id) else {
                 continue;
@@ -514,6 +595,15 @@ pub fn short_duration(d: Duration) -> String {
     } else {
         format!("{}h", secs / 3600)
     }
+}
+
+/// A row in the fleet list.
+///
+/// The two are rendered differently and accept different actions, because one
+/// is a process Armada controls and the other is somebody else's terminal.
+pub enum FleetItem<'a> {
+    Owned(&'a Session),
+    External(&'a ExternalSession),
 }
 
 #[cfg(test)]
