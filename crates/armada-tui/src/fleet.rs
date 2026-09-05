@@ -185,7 +185,16 @@ pub struct Fleet {
     order: Vec<VesselId>,
     /// Claude Code session id to vessel, so a hook event can find its vessel.
     by_session: HashMap<String, VesselId>,
-    selected: usize,
+    /// What the cursor points at, by identity.
+    ///
+    /// Not an index. The list changes underneath the operator on its own —
+    /// discovered sessions come and go every few seconds — and with an index
+    /// the cursor silently slides onto a different agent when a row above it
+    /// disappears. In a tool whose whole job is acting on the right agent, that
+    /// is the worst available bug.
+    selection: Option<Selection>,
+    /// Only used to pick a neighbour when the selected row is gone.
+    last_index: usize,
     geometry: Geometry,
     hook_binary: Option<PathBuf>,
     hook_socket: Option<PathBuf>,
@@ -203,7 +212,8 @@ impl Fleet {
             sessions: HashMap::new(),
             order: Vec::new(),
             by_session: HashMap::new(),
-            selected: 0,
+            selection: None,
+            last_index: 0,
             geometry,
             hook_binary: None,
             hook_socket: None,
@@ -224,8 +234,57 @@ impl Fleet {
         self.order.len()
     }
 
+    /// Identities of every row, in display order.
+    fn keys(&self) -> Vec<Selection> {
+        self.order
+            .iter()
+            .cloned()
+            .map(Selection::Owned)
+            .chain(self.external.iter().map(|e| Selection::Discovered(e.key())))
+            .collect()
+    }
+
+    /// Where the cursor currently sits.
     pub fn selected_index(&self) -> usize {
-        self.selected
+        let keys = self.keys();
+        match &self.selection {
+            Some(sel) => keys
+                .iter()
+                .position(|k| k == sel)
+                .unwrap_or_else(|| self.last_index.min(keys.len().saturating_sub(1))),
+            None => 0,
+        }
+    }
+
+    /// Re-anchor the cursor after the list has changed.
+    ///
+    /// If the selected row is still there, nothing moves — however much else
+    /// appeared or vanished. Only when it is genuinely gone does the cursor
+    /// fall back to whatever now occupies its place.
+    fn reconcile_selection(&mut self) {
+        let keys = self.keys();
+        if keys.is_empty() {
+            self.selection = None;
+            self.last_index = 0;
+            return;
+        }
+        if let Some(sel) = &self.selection
+            && let Some(i) = keys.iter().position(|k| k == sel)
+        {
+            self.last_index = i;
+            return;
+        }
+        let i = self.last_index.min(keys.len() - 1);
+        self.selection = Some(keys[i].clone());
+        self.last_index = i;
+    }
+
+    fn select_index(&mut self, i: usize) {
+        let keys = self.keys();
+        if let Some(k) = keys.get(i) {
+            self.selection = Some(k.clone());
+            self.last_index = i;
+        }
     }
 
     pub fn ids(&self) -> &[VesselId] {
@@ -242,18 +301,25 @@ impl Fleet {
     /// attached to, killed, or gated, and quietly acting on the wrong one would
     /// be worse than doing nothing.
     pub fn selected(&self) -> Option<&Session> {
-        self.order.get(self.selected).and_then(|id| self.get(id))
+        match &self.selection {
+            Some(Selection::Owned(id)) => self.get(id),
+            _ => None,
+        }
     }
 
     pub fn selected_id(&self) -> Option<VesselId> {
-        self.order.get(self.selected).cloned()
+        match &self.selection {
+            Some(Selection::Owned(id)) => Some(id.clone()),
+            _ => None,
+        }
     }
 
     /// The selected discovered session, if the selection is on one.
     pub fn selected_external(&self) -> Option<&Discovered> {
-        self.selected
-            .checked_sub(self.order.len())
-            .and_then(|i| self.external.get(i))
+        match &self.selection {
+            Some(Selection::Discovered(key)) => self.external.iter().find(|e| &e.key() == key),
+            _ => None,
+        }
     }
 
     /// Total rows in the fleet list: owned vessels plus discovered sessions.
@@ -264,14 +330,14 @@ impl Fleet {
     pub fn select_next(&mut self) {
         let n = self.row_count();
         if n > 0 {
-            self.selected = (self.selected + 1) % n;
+            self.select_index((self.selected_index() + 1) % n);
         }
     }
 
     pub fn select_prev(&mut self) {
         let n = self.row_count();
         if n > 0 {
-            self.selected = (self.selected + n - 1) % n;
+            self.select_index((self.selected_index() + n - 1) % n);
         }
     }
 
@@ -344,7 +410,8 @@ impl Fleet {
         }
         self.sessions.insert(id.clone(), session);
         self.order.push(id.clone());
-        self.selected = self.order.len() - 1;
+        self.selection = Some(Selection::Owned(id.clone()));
+        self.last_index = self.order.len() - 1;
         Ok(id)
     }
 
@@ -418,7 +485,7 @@ impl Fleet {
             return false;
         }
         for offset in 1..=n {
-            let i = (self.selected + offset) % n;
+            let i = (self.selected_index() + offset) % n;
             let wants = match self.order.get(i) {
                 Some(id) => self.sessions.get(id).is_some_and(|s| s.state().needs_you()),
                 None => self
@@ -427,7 +494,7 @@ impl Fleet {
                     .is_some_and(|e| e.needs_you),
             };
             if wants {
-                self.selected = i;
+                self.select_index(i);
                 return true;
             }
         }
@@ -468,6 +535,7 @@ impl Fleet {
             .filter(|e| !owned.contains(e.session_id.as_str()))
             .map(|e| Discovered {
                 agent: "claude",
+                id: e.session_id.clone(),
                 label: e.label(),
                 // The status is a report, not a heartbeat, so it always
                 // carries its age; discovery drops it entirely once stale.
@@ -483,6 +551,7 @@ impl Fleet {
 
         found.extend(antigravity::discover().into_iter().map(|a| Discovered {
             agent: "agy",
+            id: a.conversation_id.clone(),
             label: a.label(),
             // agy publishes no status at all, so the honest signal is when it
             // was last asked to do something.
@@ -496,6 +565,7 @@ impl Fleet {
         }));
 
         self.external = found;
+        self.reconcile_selection();
     }
 
     /// Refresh derived state: output liveness, exit status, transcript events.
@@ -551,9 +621,7 @@ impl Fleet {
             self.by_session.remove(&sid);
         }
         self.order.retain(|x| x != &id);
-        if self.selected >= self.order.len() {
-            self.selected = self.order.len().saturating_sub(1);
-        }
+        self.reconcile_selection();
         Some(id)
     }
 
@@ -643,6 +711,9 @@ pub enum FleetItem<'a> {
 pub struct Discovered {
     /// Which agent it is, shown so the two are never confused.
     pub agent: &'static str,
+    /// The agent's own id for this session. Never displayed; it exists so the
+    /// cursor can point at a row by identity rather than by position.
+    pub id: String,
     pub label: String,
     /// The best available answer to "what is this one doing", already carrying
     /// its own caveat: a status with an age, or when it was last asked something.
@@ -705,6 +776,100 @@ mod tests {
         assert_eq!(fleet.selected_index(), 0, "wraps forwards from the bottom");
     }
 
+    fn discovered(agent: &'static str, id: &str) -> Discovered {
+        Discovered {
+            agent,
+            id: id.into(),
+            label: id.into(),
+            detail: String::new(),
+            needs_you: false,
+            tmux: None,
+            pid: None,
+        }
+    }
+
+    #[test]
+    fn the_cursor_stays_on_the_same_session_when_another_disappears() {
+        // The bug this replaced: rows are re-read every few seconds, and with
+        // an index the cursor slid onto a different agent whenever a row above
+        // it exited. Then `x` killed the wrong one.
+        //
+        // Four rows with the cursor in the middle, deliberately: with three and
+        // the cursor at the end, clamping happens to land on the right row and
+        // the test would pass either way.
+        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        fleet.external = vec![
+            discovered("claude", "a"),
+            discovered("claude", "b"),
+            discovered("agy", "c"),
+            discovered("agy", "d"),
+        ];
+        fleet.reconcile_selection();
+
+        fleet.select_next();
+        fleet.select_next();
+        assert_eq!(fleet.selected_external().unwrap().id, "c");
+
+        // "a" exits between refreshes; everything below it shifts up by one.
+        // Index 2 now holds "d", so anything position-based lands on the wrong
+        // agent.
+        fleet.external = vec![
+            discovered("claude", "b"),
+            discovered("agy", "c"),
+            discovered("agy", "d"),
+        ];
+        fleet.reconcile_selection();
+
+        assert_eq!(
+            fleet.selected_external().unwrap().id,
+            "c",
+            "the cursor must follow the session, not the position"
+        );
+    }
+
+    #[test]
+    fn the_cursor_falls_back_to_a_neighbour_when_its_own_row_disappears() {
+        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        fleet.external = vec![
+            discovered("claude", "a"),
+            discovered("claude", "b"),
+            discovered("agy", "c"),
+        ];
+        fleet.reconcile_selection();
+        fleet.select_next();
+        assert_eq!(fleet.selected_external().unwrap().id, "b");
+
+        // The selected session itself exits.
+        fleet.external = vec![discovered("claude", "a"), discovered("agy", "c")];
+        fleet.reconcile_selection();
+
+        // Something sensible takes its place rather than the cursor vanishing.
+        assert_eq!(fleet.selected_external().unwrap().id, "c");
+    }
+
+    #[test]
+    fn the_same_id_from_two_agents_is_not_the_same_row() {
+        // Claude session ids and agy conversation ids are both UUIDs; nothing
+        // stops them colliding, and confusing the two would point the cursor at
+        // the wrong agent entirely.
+        let a = discovered("claude", "same-id");
+        let b = discovered("agy", "same-id");
+        assert_ne!(a.key(), b.key());
+    }
+
+    #[test]
+    fn an_emptied_fleet_clears_the_cursor() {
+        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        fleet.external = vec![discovered("claude", "a")];
+        fleet.reconcile_selection();
+        assert!(fleet.selected_external().is_some());
+
+        fleet.external.clear();
+        fleet.reconcile_selection();
+        assert!(fleet.selected_external().is_none());
+        assert!(fleet.selected().is_none());
+    }
+
     #[test]
     fn selection_on_an_empty_fleet_is_harmless() {
         let mut fleet = Fleet::new(Geometry::new(80, 24));
@@ -712,5 +877,19 @@ mod tests {
         fleet.select_prev();
         assert!(fleet.selected().is_none());
         assert_eq!(fleet.len(), 0);
+    }
+}
+
+/// A row's identity, so the cursor survives the list changing around it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Selection {
+    Owned(VesselId),
+    Discovered(String),
+}
+
+impl Discovered {
+    /// Stable across refreshes, and unique across agents.
+    fn key(&self) -> String {
+        format!("{}:{}", self.agent, self.id)
     }
 }
