@@ -1,0 +1,89 @@
+# Armada risk rules.
+#
+# These decide which commands the cockpit HIGHLIGHTS and writes to
+# ~/.armada/gates.jsonl. That is all they do.
+#
+# Armada cannot block, delay, or deny a tool call — the code that could was
+# deleted, and approval belongs to your agent's own permission prompt. So a
+# rule that is too broad costs you a noisy line in a log, and a rule that is
+# too narrow costs you a missed highlight. Neither costs you a stalled agent.
+# Tune them without worrying that you will break your workflow.
+#
+# Editing: this file replaces the built-in defaults entirely. Delete it to go
+# back to them, or run `armada rules init --force` to rewrite it from scratch.
+# `armada rules` shows what is actually loaded.
+#
+#
+# HOW MATCHING WORKS
+#
+# Every rule needs a `key`, a `reason`, and something to match on. Matching is
+# case-insensitive against the command text.
+#
+#   any = ["a", "b"]        matches if EITHER "a" or "b" appears
+#
+#   all_of = [              matches only if BOTH groups hit: one of the first
+#     ["curl ", "wget "],   list AND one of the second. Use this when a command
+#     ["| sh", "| bash"],   is only interesting in combination.
+#   ]
+#
+# A term starting with ^ must appear at the START of the command:
+#
+#   any = ["^sudo "]        matches `sudo rm`, not `echo sudo`
+#
+# The first rule that matches wins, so put the specific ones first — otherwise
+# a force-push gets reported as a plain push.
+#
+#
+# WHAT GETS MATCHED: `scope`
+#
+#   scope = "command"   (default) Quoted strings and heredoc bodies are stripped
+#                       first, so the rule sees what is actually RUN. A commit
+#                       message or a grep pattern mentioning "git push" is not a
+#                       git push, and will not match.
+#
+#   scope = "anywhere"  The whole command, quotes included. Use this only when
+#                       the thing you are looking for is always an argument —
+#                       SQL is the example: `psql -c 'drop table users'` has the
+#                       interesting part inside quotes, so "command" scope would
+#                       never see it.
+
+[[rule]]
+key = "vcs-force-push"
+reason = "force-pushes rewrite history other people may have"
+all_of = [["git push"], ["--force", " -f"]]
+
+[[rule]]
+key = "vcs-push"
+reason = "pushes are visible to everyone else immediately"
+any = ["git push"]
+
+[[rule]]
+key = "destructive-fs"
+reason = "recursive deletion cannot be undone"
+any = ["rm -rf", "rm -fr"]
+
+[[rule]]
+key = "history-rewrite"
+reason = "rewrites or discards committed work"
+any = ["git reset --hard", "git clean -", "git rebase", "git checkout --"]
+
+[[rule]]
+key = "privilege"
+reason = "runs as another user"
+any = ["^sudo ", " sudo "]
+
+[[rule]]
+key = "schema"
+reason = "changes or drops data a migration cannot restore"
+scope = "anywhere"
+any = ["drop table", "drop database", "truncate "]
+
+[[rule]]
+key = "remote-exec"
+reason = "executes code fetched from the network"
+all_of = [["curl ", "wget "], ["| sh", "| bash"]]
+
+[[rule]]
+key = "publish"
+reason = "publishes to a registry the world can install from"
+any = ["npm publish", "cargo publish", "pnpm publish"]

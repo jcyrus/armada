@@ -28,6 +28,9 @@ const TICK: Duration = Duration::from_millis(50);
 /// pane already says the same thing, louder.
 const AWAY_AFTER: Duration = Duration::from_secs(30);
 
+/// How often to check whether `rules.toml` changed on disk.
+const RULES_POLL: Duration = Duration::from_secs(1);
+
 /// Detach from an attached vessel. Ctrl-] — the telnet escape.
 ///
 /// Deliberately not Ctrl-C: while attached, Ctrl-C belongs to the agent. A
@@ -63,6 +66,8 @@ pub struct App {
     /// be bound — the cockpit still works, with inferred states only.
     hooks: Option<HookServer>,
     ledger: Option<Ledger>,
+    rules: crate::risk::Rules,
+    rules_checked: Instant,
     last_interaction: Instant,
     started: Instant,
 }
@@ -95,6 +100,8 @@ impl App {
             needs_full_redraw: false,
             hooks,
             ledger: Ledger::open(),
+            rules: crate::risk::Rules::load(),
+            rules_checked: Instant::now(),
             last_interaction: Instant::now(),
             started: Instant::now(),
         }
@@ -114,6 +121,34 @@ impl App {
 
     pub fn uptime(&self) -> Duration {
         self.started.elapsed()
+    }
+
+    pub fn rules(&self) -> &crate::risk::Rules {
+        &self.rules
+    }
+
+    /// Pick up an edit to `rules.toml` without a restart, at most once a
+    /// second so this costs one `stat` rather than one per frame.
+    fn reload_rules(&mut self) {
+        if self.rules_checked.elapsed() < RULES_POLL {
+            return;
+        }
+        self.rules_checked = Instant::now();
+        if !self.rules.reload_if_changed() {
+            return;
+        }
+        self.status = Some(match self.rules.source() {
+            crate::risk::Source::Broken { error, .. } => {
+                format!("rules.toml is unusable ({error}); defaults are in force")
+            }
+            crate::risk::Source::File(_) => {
+                format!(
+                    "reloaded {} rule(s) from rules.toml",
+                    self.rules.rules().len()
+                )
+            }
+            crate::risk::Source::Defaults => "rules.toml is gone; using the defaults".into(),
+        });
     }
 
     /// Whether globally installed hooks reach this cockpit. `false` means
@@ -156,6 +191,7 @@ impl App {
             }
 
             self.poll_resize(terminal)?;
+            self.reload_rules();
             self.pump_hooks();
             self.fleet.tick();
 
@@ -229,12 +265,12 @@ impl App {
         else {
             return;
         };
-        let Some(risk) = crate::risk::classify(tool_name, summary.as_deref()) else {
+        let Some(risk) = self.rules.classify(tool_name, summary.as_deref()) else {
             return;
         };
         let summary = summary.clone().unwrap_or_default();
         if let Some(ledger) = &self.ledger {
-            ledger.record(label, tool_name, &summary, risk.rule);
+            ledger.record(label, tool_name, &summary, &risk.rule);
         }
         self.status = Some(format!("{label}: {} — {}", risk.rule, risk.reason));
     }

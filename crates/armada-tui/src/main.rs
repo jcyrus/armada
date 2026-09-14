@@ -37,6 +37,16 @@ COMMANDS:
     hooks remove    Undo that
     hooks status    Show whether it is installed
 
+COMMANDS:
+    hooks install   report every Claude Code session on this machine to the
+                    cockpit (merges into ~/.claude/settings.json, reversible)
+    hooks remove    take Armada's hooks back out
+    hooks status    show what is installed
+
+    rules           show which risk rules are loaded, and from where
+    rules init      write ~/.armada/rules.toml so you can edit them
+    rules path      print where that file would live
+
 OPTIONS:
     -h, --help      Show this help
     -V, --version   Show version
@@ -59,6 +69,10 @@ fn main() -> ExitCode {
     // something the cockpit arranges on first start.
     if args.first().map(String::as_str) == Some("hooks") {
         return run_hooks(args.get(1).map(String::as_str));
+    }
+
+    if args.first().map(String::as_str) == Some("rules") {
+        return run_rules(&args[1..]);
     }
 
     // Otherwise the cockpit takes no positional arguments; vessels are started
@@ -87,6 +101,98 @@ fn main() -> ExitCode {
             // The guard has already restored the terminal by now, so this is
             // readable rather than smeared across a raw-mode screen.
             eprintln!("armada: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `armada rules [init [--force]]`.
+///
+/// With no action it reports what is loaded and from where, because "which
+/// rules are actually running" should never require reading the source.
+fn run_rules(args: &[String]) -> ExitCode {
+    use risk::{Rules, Source};
+
+    match args.first().map(String::as_str) {
+        None | Some("status") | Some("list") => {
+            let rules = Rules::load();
+            match rules.source() {
+                Source::Defaults => {
+                    println!("using the built-in defaults (no rules.toml)");
+                    match risk::rules_path() {
+                        Some(p) => println!(
+                            "  write them out to edit: armada rules init  ({})",
+                            p.display()
+                        ),
+                        None => println!("  $HOME is not set, so a rules file cannot be located"),
+                    }
+                }
+                Source::File(path) => println!("loaded from {}", path.display()),
+                Source::Broken { path, error } => {
+                    // Loud, and a failure exit: a rules file you believe is
+                    // running and is not is worse than having none.
+                    eprintln!("armada rules: {} could not be used", path.display());
+                    eprintln!("  {error}");
+                    eprintln!("\nthe built-in defaults are in force instead");
+                    return ExitCode::FAILURE;
+                }
+            }
+            println!();
+            for rule in rules.rules() {
+                println!("  {:<16} {}", rule.key, rule.reason);
+            }
+            println!(
+                "\n{} rule(s). These only decide what is highlighted and logged;",
+                rules.rules().len()
+            );
+            println!("Armada cannot block or delay a command.");
+            ExitCode::SUCCESS
+        }
+        Some("init") => {
+            let force = args.iter().any(|a| a == "--force" || a == "-f");
+            let Some(path) = risk::rules_path() else {
+                eprintln!("armada rules: $HOME is not set, so there is nowhere to write");
+                return ExitCode::FAILURE;
+            };
+            if path.exists() && !force {
+                eprintln!("armada rules: {} already exists", path.display());
+                eprintln!("  overwrite it with: armada rules init --force");
+                return ExitCode::FAILURE;
+            }
+            if let Some(dir) = path.parent()
+                && let Err(e) = std::fs::create_dir_all(dir)
+            {
+                eprintln!("armada rules: {}: {e}", dir.display());
+                return ExitCode::FAILURE;
+            }
+            match std::fs::write(&path, risk::DEFAULT_RULES) {
+                Ok(()) => {
+                    println!("wrote {}", path.display());
+                    println!();
+                    println!("These are the current defaults, with the format documented inline.");
+                    println!(
+                        "Edit freely: rules only decide what the cockpit highlights and logs,"
+                    );
+                    println!("so a wrong rule costs a noisy log line, never a blocked command.");
+                    println!("Delete the file to go back to the built-in defaults.");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("armada rules: {}: {e}", path.display());
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("path") => match risk::rules_path() {
+            Some(p) => {
+                println!("{}", p.display());
+                ExitCode::SUCCESS
+            }
+            None => ExitCode::FAILURE,
+        },
+        Some(other) => {
+            eprintln!("armada rules: unknown action: {other}");
+            eprintln!("expected: status, init, path");
             ExitCode::FAILURE
         }
     }

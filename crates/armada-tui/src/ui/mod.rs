@@ -96,6 +96,17 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         }
     }
 
+    if let crate::risk::Source::Broken { .. } = app.rules().source() {
+        // The rules you wrote are not the rules that are running. Saying
+        // nothing here would leave you trusting a file that never loaded —
+        // the same silence that made a forgotten cockpit take two days to find.
+        spans.push(Span::styled("  ·  ", INFERRED));
+        spans.push(Span::styled(
+            "rules.toml unreadable — using defaults",
+            Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+        ));
+    }
+
     if !app.owns_hooks() {
         // Another cockpit holds the socket a global hook install reports to,
         // so this one is blind to every session it did not spawn. Silence here
