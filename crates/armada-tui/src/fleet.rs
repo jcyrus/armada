@@ -443,13 +443,17 @@ impl Fleet {
     }
 
     /// Apply a hook event. Returns the vessel it belonged to, if any.
-    pub fn apply_hook(&mut self, event: &HookEvent) -> HookTarget {
+    /// Record what a hook says, and report which session it belonged to.
+    ///
+    /// The label is what the cockpit shows; `None` means no row matches yet.
+    pub fn apply_hook(&mut self, event: &HookEvent) -> Option<String> {
         let observed = self.observed_for(event);
 
         // A session Armada started: update the vessel directly.
         if let Some(id) = self.by_session.get(event.session_id()).cloned()
             && let Some(session) = self.sessions.get_mut(&id)
         {
+            let _ = &id;
             if let HookEvent::PreToolUse {
                 tool_name, summary, ..
             } = event
@@ -460,8 +464,7 @@ impl Fleet {
                 session.activity.record_tool(tool_name, skill);
             }
             session.observed = observed;
-            let label = session.label.clone();
-            return HookTarget::Owned { id, label };
+            return Some(session.label.clone());
         }
 
         // Otherwise it is a session we merely discovered. Keep its state
@@ -475,17 +478,12 @@ impl Fleet {
                 self.external_observed.remove(&sid);
             }
         }
-        let label = self
-            .external
+        // `None` means it reported before discovery caught up with it. The
+        // state is already stored, so the next refresh will show it.
+        self.external
             .iter()
             .find(|e| e.id == sid)
-            .map(|e| e.label.clone());
-        match label {
-            Some(label) => HookTarget::Discovered { id: sid, label },
-            // Reported before discovery has caught up with it. The state is
-            // already stored, so the next refresh will show it.
-            None => HookTarget::Unknown,
-        }
+            .map(|e| e.label.clone())
     }
 
     /// What a hook event says about a session's state.
@@ -898,11 +896,10 @@ mod tests {
         let mut fleet = Fleet::new(Geometry::new(80, 24));
         fleet.external = vec![discovered("claude", "sid-1")];
 
-        let target = fleet.apply_hook(&stop_hook("sid-1"));
-        assert!(
-            matches!(&target, HookTarget::Discovered { id, .. } if id == "sid-1"),
-            "a discovered session must be reported as the event's target so a \
-             gate can be opened for it"
+        assert_eq!(
+            fleet.apply_hook(&stop_hook("sid-1")).as_deref(),
+            Some("sid-1"),
+            "a discovered session must be reported as the event's subject"
         );
 
         fleet.apply_reports();
@@ -955,10 +952,7 @@ mod tests {
         // does. Dropping the report because the row does not exist yet would
         // lose the first event of every new session on the machine.
         let mut fleet = Fleet::new(Geometry::new(80, 24));
-        assert!(matches!(
-            fleet.apply_hook(&stop_hook("sid-1")),
-            HookTarget::Unknown
-        ));
+        assert!(fleet.apply_hook(&stop_hook("sid-1")).is_none());
 
         fleet.external = vec![discovered("claude", "sid-1")];
         fleet.apply_reports();
@@ -1085,18 +1079,4 @@ impl Discovered {
     fn key(&self) -> String {
         format!("{}:{}", self.agent, self.id)
     }
-}
-
-/// Which session a hook event turned out to belong to.
-pub enum HookTarget {
-    Owned {
-        id: VesselId,
-        label: String,
-    },
-    Discovered {
-        id: String,
-        label: String,
-    },
-    /// Reported by a session discovery has not listed yet.
-    Unknown,
 }

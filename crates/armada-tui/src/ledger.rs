@@ -1,9 +1,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use crate::gate::{Decision, ResolvedGate};
-
-/// An append-only record of every gate decision.
+/// An append-only record of every risky command seen.
 ///
 /// # Why JSONL rather than sqlite
 ///
@@ -12,6 +10,11 @@ use crate::gate::{Decision, ResolvedGate};
 /// over JSONL without a schema, a migration story, or compiling SQLite from
 /// source into every build. If a query UI ever justifies the dependency, the
 /// lines import trivially.
+///
+/// Note what this is *not*: an approval log. Armada does not arbitrate
+/// permissions — the agent's own prompt does — so a line here means "this ran",
+/// never "this was allowed by the operator". The distinction matters if anyone
+/// ever reads the file as an audit trail.
 ///
 /// Every failure is silent. A supervisor that refused to run because it could
 /// not open its own log would be worse than one that logs nothing.
@@ -34,28 +37,13 @@ impl Ledger {
         &self.path
     }
 
-    pub fn record(&self, vessel: &str, resolved: &ResolvedGate) {
-        let (decision, steer) = match &resolved.decision {
-            Decision::Approve => ("approve", None),
-            Decision::ApproveAlways => ("approve_always", None),
-            Decision::Reject => ("reject", None),
-            Decision::Steer(m) => ("steer", Some(m.as_str())),
-            // Recorded as its own outcome, never as an approval: reading the
-            // log later, "nobody was there" and "I approved this" must not
-            // look the same.
-            Decision::Expired => ("expired", None),
-        };
-
+    pub fn record(&self, label: &str, tool: &str, command: &str, rule: &str) {
         let line = serde_json::json!({
             "at": now_unix(),
-            "vessel": vessel,
-            "project": resolved.label,
-            "tool": resolved.tool,
-            "command": resolved.summary,
-            "rule": resolved.rule,
-            "decision": decision,
-            "steer": steer,
-            "waited_ms": resolved.waited.as_millis() as u64,
+            "project": label,
+            "tool": tool,
+            "command": command,
+            "rule": rule,
         });
 
         let _ = self.append(&line.to_string());
@@ -85,18 +73,6 @@ fn now_unix() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
-
-    fn resolved(decision: Decision) -> ResolvedGate {
-        ResolvedGate {
-            label: "armada".into(),
-            tool: "Bash".into(),
-            summary: "git push --force".into(),
-            rule: "vcs-force-push",
-            waited: Duration::from_millis(2500),
-            decision,
-        }
-    }
 
     fn temp_ledger(tag: &str) -> Ledger {
         let nanos = std::time::SystemTime::now()
@@ -109,15 +85,14 @@ mod tests {
     }
 
     #[test]
-    fn every_decision_is_recorded_as_one_line() {
+    fn every_risky_command_is_recorded_as_one_line() {
         let ledger = temp_ledger("lines");
-        ledger.record("vsl_a", &resolved(Decision::Approve));
-        ledger.record("vsl_b", &resolved(Decision::Reject));
-        ledger.record("vsl_c", &resolved(Decision::Steer("open a PR".into())));
+        ledger.record("armada", "Bash", "git push --force", "vcs-force-push");
+        ledger.record("web", "Bash", "rm -rf dist", "destructive-fs");
 
         let text = std::fs::read_to_string(ledger.path()).expect("written");
         let lines: Vec<_> = text.lines().collect();
-        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), 2);
         for line in &lines {
             serde_json::from_str::<serde_json::Value>(line).expect("each line is valid JSON");
         }
@@ -125,31 +100,29 @@ mod tests {
     }
 
     #[test]
-    fn a_steer_records_what_was_said() {
-        let ledger = temp_ledger("steer");
-        ledger.record(
-            "vsl_a",
-            &resolved(Decision::Steer("open a PR instead".into())),
-        );
+    fn a_line_records_what_ran_and_why_it_was_notable() {
+        let ledger = temp_ledger("fields");
+        ledger.record("armada", "Bash", "git push --force", "vcs-force-push");
 
         let text = std::fs::read_to_string(ledger.path()).unwrap();
         let v: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
-        assert_eq!(v["decision"], "steer");
-        assert_eq!(v["steer"], "open a PR instead");
-        assert_eq!(v["rule"], "vcs-force-push");
+        assert_eq!(v["project"], "armada");
         assert_eq!(v["command"], "git push --force");
-        assert_eq!(v["waited_ms"], 2500);
+        assert_eq!(v["rule"], "vcs-force-push");
         let _ = std::fs::remove_file(ledger.path());
     }
 
     #[test]
-    fn approvals_record_no_steer_message() {
-        let ledger = temp_ledger("approve");
-        ledger.record("vsl_a", &resolved(Decision::ApproveAlways));
+    fn nothing_in_a_line_claims_the_command_was_approved() {
+        // Armada does not arbitrate permissions. A reader of this file must not
+        // be able to mistake "this ran" for "the operator allowed this".
+        let ledger = temp_ledger("noapproval");
+        ledger.record("armada", "Bash", "git push --force", "vcs-force-push");
         let text = std::fs::read_to_string(ledger.path()).unwrap();
         let v: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
-        assert_eq!(v["decision"], "approve_always");
-        assert!(v["steer"].is_null());
+        assert!(v.get("decision").is_none());
+        assert!(v.get("steer").is_none());
+        assert!(v.get("waited_ms").is_none());
         let _ = std::fs::remove_file(ledger.path());
     }
 
@@ -159,6 +132,6 @@ mod tests {
         let ledger = Ledger {
             path: PathBuf::from("/nonexistent-dir-armada/gates.jsonl"),
         };
-        ledger.record("vsl_a", &resolved(Decision::Approve));
+        ledger.record("armada", "Bash", "git push --force", "vcs-force-push");
     }
 }

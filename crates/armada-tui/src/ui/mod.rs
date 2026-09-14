@@ -5,7 +5,6 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 
 use crate::app::{App, Mode, short_id};
-use crate::fleet::short_duration as dur;
 use crate::fleet::{FleetItem, Session, SessionState, short_duration};
 use crate::spawn::{Field, SpawnPrompt};
 
@@ -39,125 +38,25 @@ pub fn preview_area(cols: u16, rows: u16) -> (u16, u16) {
 }
 
 pub fn draw(frame: &mut Frame, app: &App) {
-    // The gate bar is two rows and only exists while something is blocked, so
-    // it cannot be missed and costs nothing when there is nothing to decide.
-    let gate_rows = if app.gates().is_empty() { 0 } else { 2 };
+    // There is no gate bar. Nothing is ever blocked, so there is never a
+    // decision pending: a risky command is noticed on the status line and in
+    // the ledger, after it has already been allowed.
     let root = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
             Constraint::Min(0),
-            Constraint::Length(gate_rows),
             Constraint::Length(1),
         ])
         .split(frame.area());
 
     draw_header(frame, root[0], app);
     draw_body(frame, root[1], app);
-    if gate_rows > 0 {
-        draw_gate_bar(frame, root[2], app);
+    draw_footer(frame, root[2], app);
+
+    if let Mode::Spawn(prompt) = app.mode() {
+        draw_spawn_modal(frame, frame.area(), prompt);
     }
-    draw_footer(frame, root[3], app);
-
-    match app.mode() {
-        Mode::Spawn(prompt) => draw_spawn_modal(frame, frame.area(), prompt),
-        Mode::Steer(buffer) => draw_steer_modal(frame, frame.area(), buffer),
-        _ => {}
-    }
-}
-
-/// The blocked command, why it stopped, and how long you have to decide.
-fn draw_gate_bar(frame: &mut Frame, area: Rect, app: &App) {
-    let Some(gate) = app.gates().current() else {
-        return;
-    };
-    let danger = Style::new().fg(Color::Black).bg(Color::Yellow);
-
-    let extra = app.gates().len().saturating_sub(1);
-    let queued = if extra > 0 {
-        format!("  (+{extra} more)")
-    } else {
-        String::new()
-    };
-
-    let first = Line::from(vec![
-        Span::styled(" GATE ", danger.add_modifier(Modifier::BOLD)),
-        Span::raw(" "),
-        Span::styled(
-            gate.label.clone(),
-            Style::new().fg(Color::White).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" wants to run  ", INFERRED),
-        Span::styled(
-            truncate(&gate.summary, area.width.saturating_sub(34) as usize),
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(queued, INFERRED),
-    ]);
-
-    let second = Line::from(vec![
-        Span::styled("       ", INFERRED),
-        Span::styled(gate.risk.reason, INFERRED),
-        Span::styled("  ·  ", INFERRED),
-        Span::styled(
-            format!("{} left", dur(gate.remaining())),
-            Style::new().fg(Color::Yellow),
-        ),
-        Span::styled("  ·  ", INFERRED),
-        Span::styled("a", key_style()),
-        Span::styled(" approve  ", INFERRED),
-        Span::styled("A", key_style()),
-        Span::styled(" always  ", INFERRED),
-        Span::styled("r", key_style()),
-        Span::styled(" reject  ", INFERRED),
-        Span::styled("s", key_style()),
-        Span::styled(" steer", INFERRED),
-    ]);
-
-    frame.render_widget(Paragraph::new(vec![first, second]), area);
-}
-
-fn key_style() -> Style {
-    Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
-}
-
-/// Where you type what the agent should do instead.
-fn draw_steer_modal(frame: &mut Frame, area: Rect, buffer: &str) {
-    let modal = centred(area, 70, 30);
-    frame.render_widget(Clear, modal);
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(Color::Yellow))
-        .title(Span::styled(
-            " STEER ",
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        ));
-    let inner = block.inner(modal);
-    frame.render_widget(block, modal);
-
-    let lines = vec![
-        Line::from(Span::styled(
-            "The command is denied. What should it do instead?",
-            INFERRED,
-        )),
-        Line::from(""),
-        Line::from(vec![
-            Span::styled("> ", Style::new().fg(Color::Yellow)),
-            Span::styled(
-                buffer.to_string(),
-                Style::new().fg(Color::White).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("▏", Style::new().fg(ACCENT)),
-        ]),
-        Line::from(""),
-        Line::from(Span::styled(
-            "This text is sent to the agent verbatim.  ⏎ send · Esc cancel",
-            INFERRED,
-        )),
-    ];
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
 }
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
@@ -219,20 +118,6 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
                 Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
             ));
         }
-    }
-
-    // If you have silenced a class of gate, say so. A safety feature that has
-    // been quietly turned off is worse than one that was never there.
-    let always = app.gates().always_rules();
-    if always > 0 {
-        spans.push(Span::styled("  ·  ", INFERRED));
-        spans.push(Span::styled(
-            format!(
-                "{always} rule{} auto-approved",
-                if always == 1 { "" } else { "s" }
-            ),
-            Style::new().fg(Color::Magenta),
-        ));
     }
 
     spans.push(Span::styled(

@@ -8,8 +8,7 @@ use crossterm::terminal::{Clear, ClearType, EnterAlternateScreen, LeaveAlternate
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
-use crate::fleet::{Fleet, HookTarget};
-use crate::gate::{Decision, GateRegistry};
+use crate::fleet::Fleet;
 use crate::hooks::{HookEvent, HookServer};
 use crate::input::{InputReader, Key, KeyDecoder};
 use crate::ledger::Ledger;
@@ -29,15 +28,6 @@ const TICK: Duration = Duration::from_millis(50);
 /// pane already says the same thing, louder.
 const AWAY_AFTER: Duration = Duration::from_secs(30);
 
-/// How long a cockpit goes untouched before it stops gating.
-///
-/// A gate is a question put to a human. If nobody has pressed a key here in
-/// this long, there is no human to ask, and holding an agent's tool call to ask
-/// them anyway just stalls it for the full timeout. Deliberately much longer
-/// than `AWAY_AFTER`: being away from the keyboard for a minute is normal, and
-/// a desktop notification will fetch you. Abandoning the window is different.
-const ABANDONED_AFTER: Duration = Duration::from_secs(10 * 60);
-
 /// Detach from an attached vessel. Ctrl-] — the telnet escape.
 ///
 /// Deliberately not Ctrl-C: while attached, Ctrl-C belongs to the agent. A
@@ -51,7 +41,6 @@ pub enum Mode {
     /// Choosing a directory and command for a new vessel.
     Spawn(Box<SpawnPrompt>),
     /// Typing a message to send back to a blocked agent.
-    Steer(String),
     /// The terminal belongs to one vessel; keystrokes pass straight through.
     Attached(VesselId),
 }
@@ -73,7 +62,6 @@ pub struct App {
     /// The hook endpoint supervised sessions report to. `None` if it could not
     /// be bound — the cockpit still works, with inferred states only.
     hooks: Option<HookServer>,
-    gates: GateRegistry,
     ledger: Option<Ledger>,
     last_interaction: Instant,
     started: Instant,
@@ -106,7 +94,6 @@ impl App {
             terminal_size,
             needs_full_redraw: false,
             hooks,
-            gates: GateRegistry::new(),
             ledger: Ledger::open(),
             last_interaction: Instant::now(),
             started: Instant::now(),
@@ -119,10 +106,6 @@ impl App {
 
     pub fn mode(&self) -> &Mode {
         &self.mode
-    }
-
-    pub fn gates(&self) -> &GateRegistry {
-        &self.gates
     }
 
     pub fn status(&self) -> Option<&str> {
@@ -201,112 +184,59 @@ impl App {
 
     /// Apply hook events and answer every one of them.
     ///
-    /// Answering is not optional: an unanswered hook leaves the agent blocked
-    /// until its timeout. Requests answer themselves with "allow" when dropped,
-    /// so this cannot strand an agent by forgetting a branch.
+    /// **Every request is answered immediately with "allow".** Armada does not
+    /// arbitrate permissions: the agent's own prompt already does that, in the
+    /// window you are looking at. See `gate.rs` for why the gate was withdrawn.
     fn pump_hooks(&mut self) {
         let Some(server) = &self.hooks else { return };
         let requests = server.drain();
 
         for request in requests {
             let event = request.event.clone();
-            let target = self.fleet.apply_hook(&event);
+            // Answer first, unconditionally. Nothing below this line can stall
+            // an agent, whatever else it decides to do.
+            request.allow();
 
-            // Gates apply to every session that reports, not only the ones
-            // Armada started — that is the whole point of installing the hook
-            // globally. A risky call is held; everything else is answered now.
-            let subject = match &target {
-                HookTarget::Owned { id, label } => Some((id.to_string(), label.clone())),
-                HookTarget::Discovered { id, label } => Some((id.clone(), label.clone())),
-                HookTarget::Unknown => None,
-            };
+            let known = self.fleet.apply_hook(&event);
 
-            let unheld = match (&event, subject) {
-                (
-                    HookEvent::PreToolUse {
-                        tool_name, summary, ..
-                    },
-                    Some((vessel, label)),
-                ) => self.gates.open(
-                    vessel,
-                    label,
-                    tool_name.clone(),
-                    summary.clone(),
-                    self.is_attended(),
-                    request,
-                ),
-                _ => Some(request),
-            };
-            if let Some(request) = unheld {
-                request.allow();
+            // Noticing does not depend on recognising the session. Discovery
+            // runs on an interval, so a session can report a risky command
+            // before any row exists for it — and with nothing being blocked,
+            // the ledger is the only place that command is recorded at all.
+            // Dropping it would put a hole in the one artefact left.
+            let label = known
+                .clone()
+                .unwrap_or_else(|| format!("session {}", short_session(event.session_id())));
+            self.notice_risk(&event, &label);
+
+            // Notifications do depend on it: interrupting you about a session
+            // the cockpit cannot name or show you is not actionable.
+            if known.is_some() {
+                self.maybe_notify(&event);
             }
-
-            if matches!(target, HookTarget::Unknown) {
-                continue;
-            }
-            if let HookEvent::PreToolUse { .. } = event
-                && !self.gates.is_empty()
-            {
-                self.notify_gate();
-            }
-            self.maybe_notify(&event);
-        }
-
-        // Anything nobody answered in time is released, and says so. It is
-        // recorded as `expired` rather than as a decision, because it is not
-        // one.
-        for resolved in self.gates.expire() {
-            self.log_gate("", &resolved);
-            self.status = Some(format!(
-                "gate on {} expired unanswered and was let through",
-                resolved.label
-            ));
         }
     }
 
-    fn notify_gate(&self) {
-        let Some(gate) = self.gates.current() else {
-            return;
-        };
-        // A gate is worth interrupting for even if you are at the keyboard:
-        // an agent is blocked until you answer.
-        notify::send(
-            &format!("Armada — {} needs approval", gate.label),
-            &notify::summarise(&gate.summary, 120),
-        );
-    }
-
-    fn log_gate(&self, vessel: &str, resolved: &crate::gate::ResolvedGate) {
-        if let Some(ledger) = &self.ledger {
-            ledger.record(vessel, resolved);
-        }
-    }
-
-    fn decide_gate(&mut self, decision: Decision) {
-        let vessel = self
-            .gates
-            .current()
-            .map(|g| g.vessel.clone())
-            .unwrap_or_default();
-        let Some(resolved) = self.gates.resolve_current(decision) else {
-            return;
-        };
-        self.log_gate(&vessel, &resolved);
-        self.status = Some(format!(
-            "{} {} on {}",
-            resolved.verb(),
-            resolved.tool,
-            resolved.label
-        ));
-    }
-
-    /// Whether a human is plausibly here to answer a gate.
+    /// Record and surface a risky command — after it has already been allowed.
     ///
-    /// Keystrokes are the only evidence available: a terminal cannot tell us
-    /// whether its window is visible, focused, or on a monitor that has been
-    /// switched off since Friday.
-    pub fn is_attended(&self) -> bool {
-        self.last_interaction.elapsed() < ABANDONED_AFTER
+    /// The ledger keeps answering "what destructive things ran this week",
+    /// which was the point of decision 6 in ADR 001 and survives the gate's
+    /// removal unchanged: it was always write-only.
+    fn notice_risk(&mut self, event: &HookEvent, label: &str) {
+        let HookEvent::PreToolUse {
+            tool_name, summary, ..
+        } = event
+        else {
+            return;
+        };
+        let Some(risk) = crate::gate::classify(tool_name, summary.as_deref()) else {
+            return;
+        };
+        let summary = summary.clone().unwrap_or_default();
+        if let Some(ledger) = &self.ledger {
+            ledger.record(label, tool_name, &summary, risk.rule);
+        }
+        self.status = Some(format!("{label}: {} — {}", risk.rule, risk.reason));
     }
 
     /// Notify only when you are not already looking.
@@ -460,26 +390,6 @@ impl App {
                     }
                 }
             },
-            Mode::Steer(buffer) => match key {
-                Key::Esc => {
-                    self.mode = Mode::Fleet;
-                    self.status = Some("steer cancelled; the gate is still open".into());
-                }
-                Key::Enter => {
-                    let message = buffer.trim().to_string();
-                    self.mode = Mode::Fleet;
-                    if message.is_empty() {
-                        self.status = Some("steer needs a message".into());
-                    } else {
-                        self.decide_gate(Decision::Steer(message));
-                    }
-                }
-                Key::Backspace => {
-                    buffer.pop();
-                }
-                Key::Char(c) => buffer.push(*c),
-                _ => {}
-            },
             Mode::Attached(_) => {}
             Mode::Fleet => self.on_fleet_key(key),
         }
@@ -488,20 +398,6 @@ impl App {
     fn on_fleet_key(&mut self, key: &Key) {
         self.status = None;
         self.last_interaction = Instant::now();
-        // A pending gate takes the keys it needs; everything else still works,
-        // so you are never trapped by one.
-        if !self.gates.is_empty() {
-            match key {
-                Key::Char('a') => return self.decide_gate(Decision::Approve),
-                Key::Char('A') => return self.decide_gate(Decision::ApproveAlways),
-                Key::Char('r') => return self.decide_gate(Decision::Reject),
-                Key::Char('s') => {
-                    self.mode = Mode::Steer(String::new());
-                    return;
-                }
-                _ => {}
-            }
-        }
 
         match key {
             Key::Char('q') | Key::Ctrl('c') => self.should_quit = true,
@@ -555,7 +451,7 @@ impl App {
                     .map(|l| l.path().display().to_string())
                     .unwrap_or_else(|| "not available".into());
                 self.status = Some(format!(
-                    "n new · j/k select · g waiting · ⏎ attach (^] back) · x kill · d dismiss · q quit  ·  gates logged to {log}"
+                    "n new · j/k select · g waiting · ⏎ attach (^] back) · x kill · d dismiss · q quit  ·  risky commands logged to {log}"
                 ));
             }
             _ => {}
@@ -661,6 +557,13 @@ pub fn preview_geometry(terminal: (u16, u16)) -> Geometry {
     let (cols, rows) = terminal;
     let area = ui::preview_area(cols, rows);
     Geometry::new(area.0, area.1)
+}
+
+/// The last six characters of a session id, for a session with no better name.
+fn short_session(id: &str) -> String {
+    id.chars()
+        .skip(id.chars().count().saturating_sub(6))
+        .collect()
 }
 
 /// The last six characters of a vessel id: enough to tell them apart on screen.

@@ -120,40 +120,17 @@ pub struct HookRequest {
 }
 
 impl HookRequest {
-    /// A request wired to a channel the test owns, so gate behaviour can be
-    /// asserted on the answer the agent would actually receive.
-    ///
-    /// The gate path had no such test until 2026-09-14, and the consequence was
-    /// not theoretical: expiry denied every one of the first 23 real gates.
-    #[cfg(test)]
-    pub fn for_test(event: HookEvent) -> (Self, std::sync::mpsc::Receiver<String>) {
-        let (tx, rx) = std::sync::mpsc::channel();
-        (
-            Self {
-                event,
-                reply: Some(tx),
-            },
-            rx,
-        )
-    }
-
     /// Let the agent proceed with nothing to say.
+    ///
+    /// **The only way to answer.** There was a `respond(json)` alongside this
+    /// that could return a `permissionDecision: deny` document, and it was how
+    /// gates blocked a tool call. With gates withdrawn on 2026-09-14 it had no
+    /// callers, and deleting it makes "Armada cannot deny a tool call" a
+    /// property of the type rather than a convention someone could quietly
+    /// reverse. Approval belongs to the agent's own prompt.
     pub fn allow(mut self) {
         if let Some(tx) = self.reply.take() {
             let _ = tx.send(String::new());
-        }
-    }
-
-    /// Answer with a hook response document, which Claude Code reads as JSON on
-    /// the hook's stdout.
-    ///
-    /// The other half of the request/response protocol, unused until gates land
-    /// — deliberately built now so gates need no protocol change: a denial is
-    /// just a different answer on a connection that is already open.
-    #[allow(dead_code, reason = "the gate path; see the doc comment")]
-    pub fn respond(mut self, json: String) {
-        if let Some(tx) = self.reply.take() {
-            let _ = tx.send(json);
         }
     }
 }
