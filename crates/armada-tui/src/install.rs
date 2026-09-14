@@ -152,9 +152,14 @@ fn entry_for(command: &str, needs_matcher: bool) -> serde_json::Value {
     let handler = serde_json::json!({
         "type": "command",
         "command": command,
-        // Well above the gate timeout, so a human deciding on a gate never
-        // races Claude Code killing the hook out from under them.
-        "timeout": 300,
+        // A socket round-trip with no human in it: measured at 30-50 ms.
+        //
+        // This was 300 s when a gate could hold the call while somebody
+        // decided. Nothing waits on a human any more, so that budget is pure
+        // downside — it is how long a wedged cockpit could stall every agent
+        // on the machine. Ten seconds is ample for the round trip and caps the
+        // worst case at something nobody would file a bug about.
+        "timeout": 10,
     });
     if needs_matcher {
         serde_json::json!({ "matcher": "*", "hooks": [handler] })
@@ -284,7 +289,10 @@ mod tests {
         assert_eq!(with["matcher"], "*");
         let without = entry_for("cmd", false);
         assert!(without.get("matcher").is_none());
-        assert_eq!(with["hooks"][0]["timeout"], 300);
+        // Bounded well below anything a person would notice. Nothing waits on
+        // a human, so a generous budget here is only a longer stall when the
+        // cockpit is wedged.
+        assert_eq!(with["hooks"][0]["timeout"], 10);
     }
 
     #[test]

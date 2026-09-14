@@ -229,7 +229,7 @@ impl App {
         else {
             return;
         };
-        let Some(risk) = crate::gate::classify(tool_name, summary.as_deref()) else {
+        let Some(risk) = crate::risk::classify(tool_name, summary.as_deref()) else {
             return;
         };
         let summary = summary.clone().unwrap_or_default();

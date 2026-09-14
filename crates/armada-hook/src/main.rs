@@ -25,11 +25,14 @@ use std::time::Duration;
 const SOCKET_ENV: &str = "ARMADA_SOCK";
 
 /// How long to wait for the cockpit. Generous enough for a human to be reading
-/// a gate, short enough that a dead cockpit does not strand the agent.
+/// the cockpit's reply, short enough that a wedged one does not strand the
+/// agent.
 ///
-/// Must stay below Claude Code's own hook timeout, or the hook is killed and
-/// the decision is lost in flight rather than answered.
-const TIMEOUT: Duration = Duration::from_secs(240);
+/// Was 240 s, sized for a human answering a gate. Nothing waits on a human now,
+/// so this only needs to cover a local socket round trip — measured at 30-50 ms.
+/// Must stay below the hook `timeout` in settings, or Claude Code kills the hook
+/// rather than letting it fail open on its own terms.
+const TIMEOUT: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
     let mut payload = String::new();
