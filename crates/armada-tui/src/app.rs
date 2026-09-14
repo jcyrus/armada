@@ -29,6 +29,15 @@ const TICK: Duration = Duration::from_millis(50);
 /// pane already says the same thing, louder.
 const AWAY_AFTER: Duration = Duration::from_secs(30);
 
+/// How long a cockpit goes untouched before it stops gating.
+///
+/// A gate is a question put to a human. If nobody has pressed a key here in
+/// this long, there is no human to ask, and holding an agent's tool call to ask
+/// them anyway just stalls it for the full timeout. Deliberately much longer
+/// than `AWAY_AFTER`: being away from the keyboard for a minute is normal, and
+/// a desktop notification will fetch you. Abandoning the window is different.
+const ABANDONED_AFTER: Duration = Duration::from_secs(10 * 60);
+
 /// Detach from an attached vessel. Ctrl-] — the telnet escape.
 ///
 /// Deliberately not Ctrl-C: while attached, Ctrl-C belongs to the agent. A
@@ -124,6 +133,12 @@ impl App {
         self.started.elapsed()
     }
 
+    /// Whether globally installed hooks reach this cockpit. `false` means
+    /// another cockpit owns them and this one only sees what it spawned.
+    pub fn owns_hooks(&self) -> bool {
+        self.hooks.as_ref().is_none_or(HookServer::owns_well_known)
+    }
+
     pub fn run(mut self, terminal: &mut Tui) -> io::Result<()> {
         let mut last_tick = Instant::now();
 
@@ -212,9 +227,14 @@ impl App {
                         tool_name, summary, ..
                     },
                     Some((vessel, label)),
-                ) => self
-                    .gates
-                    .open(vessel, label, tool_name.clone(), summary.clone(), request),
+                ) => self.gates.open(
+                    vessel,
+                    label,
+                    tool_name.clone(),
+                    summary.clone(),
+                    self.is_attended(),
+                    request,
+                ),
                 _ => Some(request),
             };
             if let Some(request) = unheld {
@@ -232,11 +252,13 @@ impl App {
             self.maybe_notify(&event);
         }
 
-        // Anything nobody answered in time decides itself, and says so.
+        // Anything nobody answered in time is released, and says so. It is
+        // recorded as `expired` rather than as a decision, because it is not
+        // one.
         for resolved in self.gates.expire() {
             self.log_gate("", &resolved);
             self.status = Some(format!(
-                "gate on {} expired with no decision and was denied",
+                "gate on {} expired unanswered and was let through",
                 resolved.label
             ));
         }
@@ -276,6 +298,15 @@ impl App {
             resolved.tool,
             resolved.label
         ));
+    }
+
+    /// Whether a human is plausibly here to answer a gate.
+    ///
+    /// Keystrokes are the only evidence available: a terminal cannot tell us
+    /// whether its window is visible, focused, or on a monitor that has been
+    /// switched off since Friday.
+    pub fn is_attended(&self) -> bool {
+        self.last_interaction.elapsed() < ABANDONED_AFTER
     }
 
     /// Notify only when you are not already looking.

@@ -40,6 +40,10 @@ impl Ledger {
             Decision::ApproveAlways => ("approve_always", None),
             Decision::Reject => ("reject", None),
             Decision::Steer(m) => ("steer", Some(m.as_str())),
+            // Recorded as its own outcome, never as an approval: reading the
+            // log later, "nobody was there" and "I approved this" must not
+            // look the same.
+            Decision::Expired => ("expired", None),
         };
 
         let line = serde_json::json!({

@@ -197,6 +197,17 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         }
     }
 
+    if !app.owns_hooks() {
+        // Another cockpit holds the socket a global hook install reports to,
+        // so this one is blind to every session it did not spawn. Silence here
+        // is what made a forgotten window on another tty so hard to find.
+        spans.push(Span::styled("  ·  ", INFERRED));
+        spans.push(Span::styled(
+            "another cockpit owns hooks",
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ));
+    }
+
     {
         // The number that matters when you are supervising rather than
         // watching: how many are actually waiting on you.

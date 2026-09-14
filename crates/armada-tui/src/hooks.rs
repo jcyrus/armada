@@ -120,6 +120,23 @@ pub struct HookRequest {
 }
 
 impl HookRequest {
+    /// A request wired to a channel the test owns, so gate behaviour can be
+    /// asserted on the answer the agent would actually receive.
+    ///
+    /// The gate path had no such test until 2026-09-14, and the consequence was
+    /// not theoretical: expiry denied every one of the first 23 real gates.
+    #[cfg(test)]
+    pub fn for_test(event: HookEvent) -> (Self, std::sync::mpsc::Receiver<String>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (
+            Self {
+                event,
+                reply: Some(tx),
+            },
+            rx,
+        )
+    }
+
     /// Let the agent proceed with nothing to say.
     pub fn allow(mut self) {
         if let Some(tx) = self.reply.take() {
@@ -156,6 +173,9 @@ impl Drop for HookRequest {
 /// alone can be most of that.
 pub struct HookServer {
     path: PathBuf,
+    /// False when another cockpit already owned the well-known socket, so a
+    /// globally installed hook is reporting to that one and not to us.
+    well_known: bool,
     rx: Receiver<HookRequest>,
 }
 
@@ -168,6 +188,7 @@ impl HookServer {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
 
         let path = choose_socket_path(&dir);
+        let well_known = path == well_known_socket(&dir);
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
@@ -177,11 +198,27 @@ impl HookServer {
             .name("armada:hooks".into())
             .spawn(move || accept_loop(listener, tx))?;
 
-        Ok(Self { path, rx })
+        Ok(Self {
+            path,
+            well_known,
+            rx,
+        })
     }
 
     pub fn socket_path(&self) -> &Path {
         &self.path
+    }
+
+    /// Whether a globally installed hook will reach this cockpit.
+    ///
+    /// `armada hooks install` writes one well-known path into the user's
+    /// settings, so exactly one cockpit can receive those events. A second one
+    /// still sees sessions it spawns itself — which is why this is a warning
+    /// on the header rather than a refusal to start — but it is blind to every
+    /// other session on the machine, and saying nothing about that cost two
+    /// days of mysteriously failing `git push`es to diagnose.
+    pub fn owns_well_known(&self) -> bool {
+        self.well_known
     }
 
     /// Every request received since the last call. Never blocks.

@@ -113,6 +113,9 @@ pub enum Decision {
     Reject,
     /// Deny, but tell the agent what to do instead.
     Steer(String),
+    /// Nobody answered in time. Distinct from `Approve`: no human decided
+    /// this, and the ledger must not claim one did.
+    Expired,
 }
 
 /// A tool call held while it waits for a human.
@@ -154,7 +157,7 @@ impl Gate {
             // rules, so approving in the cockpit would silently elevate
             // privileges beyond what the user configured. Armada's approve
             // means "I have seen this, carry on as normal" — nothing more.
-            Decision::Approve | Decision::ApproveAlways => request.allow(),
+            Decision::Approve | Decision::ApproveAlways | Decision::Expired => request.allow(),
             Decision::Reject => request.respond(deny_json(
                 "Blocked by the operator in Armada. Do not retry this command; \
                  ask what they would like instead.",
@@ -203,12 +206,24 @@ impl GateRegistry {
         label: String,
         tool: String,
         summary: Option<String>,
+        attended: bool,
         request: HookRequest,
     ) -> Option<HookRequest> {
         let Some(risk) = classify(&tool, summary.as_deref()) else {
             return Some(request);
         };
         if self.always.contains(risk.rule) {
+            return Some(request);
+        }
+        // Nobody has touched this cockpit in long enough that nobody is going
+        // to answer. Holding the call would stall a working agent for the full
+        // timeout to reach a foregone conclusion.
+        //
+        // This is the failure that made gates a liability rather than a
+        // feature: a cockpit left open on Friday still owned the hook socket
+        // on Monday and was silently costing every `git push` on the machine
+        // two minutes and then failing it.
+        if !attended {
             return Some(request);
         }
 
@@ -272,12 +287,22 @@ impl GateRegistry {
         Some(resolved)
     }
 
-    /// Decide any gate nobody answered in time.
+    /// Release any gate nobody answered in time.
     ///
-    /// Expiry denies rather than allows. The hook itself fails open, because a
-    /// broken supervisor must not freeze an agent — but a gate that a human
-    /// *saw* and did not answer is a different situation, and quietly running a
-    /// force-push because nobody looked would be the worst outcome available.
+    /// **An unanswered gate allows.** This denied until 2026-09-14, on the
+    /// reasoning that a gate a human *saw* and ignored is different from a
+    /// supervisor that is simply absent. The ledger disproved the premise:
+    /// of the first 23 gates this ever opened, 23 expired unanswered and were
+    /// denied. Not one was seen. The cockpit holding the socket was a
+    /// forgotten window on a tty nobody was looking at, so "the operator
+    /// declined" was a fiction, and the denial text told the agent not to
+    /// retry — turning an absent supervisor into a hostile one.
+    ///
+    /// Denying also bought nothing. Gates are cooperative by ADR 001 and an
+    /// agent can route around them, so timeout-denial cannot stop a determined
+    /// caller; it only stops a cooperating one. And it contradicted the shim,
+    /// which already fails open when no cockpit listens at all. Absent is
+    /// absent: the only honest difference is that this one gets logged.
     pub fn expire(&mut self) -> Vec<ResolvedGate> {
         let mut out = Vec::new();
         while self.pending.first().is_some_and(Gate::is_expired) {
@@ -288,13 +313,9 @@ impl GateRegistry {
                 summary: gate.summary.clone(),
                 rule: gate.risk.rule,
                 waited: gate.age(),
-                decision: Decision::Reject,
+                decision: Decision::Expired,
             });
-            gate.answer(&Decision::Steer(
-                "Armada gate expired with no decision, so it was denied. \
-                 Ask the operator before retrying."
-                    .into(),
-            ));
+            gate.answer(&Decision::Expired);
         }
         out
     }
@@ -318,6 +339,7 @@ impl ResolvedGate {
             Decision::ApproveAlways => "approved (always)",
             Decision::Reject => "rejected",
             Decision::Steer(_) => "steered",
+            Decision::Expired => "expired unanswered",
         }
     }
 }
@@ -393,6 +415,105 @@ mod tests {
         assert!(reg.current().is_none());
         assert!(reg.resolve_current(Decision::Approve).is_none());
         assert!(reg.expire().is_empty());
+    }
+
+    /// A gate request for a command that `classify` considers risky.
+    fn risky() -> (HookRequest, std::sync::mpsc::Receiver<String>) {
+        HookRequest::for_test(crate::hooks::HookEvent::PreToolUse {
+            session_id: "s".into(),
+            tool_name: "Bash".into(),
+            summary: Some("git push --force".into()),
+        })
+    }
+
+    fn open_risky(reg: &mut GateRegistry, attended: bool) -> std::sync::mpsc::Receiver<String> {
+        let (request, rx) = risky();
+        let unheld = reg.open(
+            "v".into(),
+            "proj".into(),
+            "Bash".into(),
+            Some("git push --force".into()),
+            attended,
+            request,
+        );
+        if let Some(r) = unheld {
+            r.allow();
+        }
+        rx
+    }
+
+    /// What the agent actually receives: empty means "proceed".
+    fn answer(rx: &std::sync::mpsc::Receiver<String>) -> String {
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("the request must always be answered exactly once")
+    }
+
+    #[test]
+    fn an_unanswered_gate_lets_the_command_through() {
+        // The bug that made this feature a liability. Of the first 23 gates
+        // ever opened on a real machine, 23 expired unanswered and were
+        // DENIED — silently failing `git push` and `git rebase` for two days.
+        // Nobody had seen any of them: the cockpit holding the hook socket was
+        // a window left open on Friday.
+        let mut reg = GateRegistry::new();
+        let rx = open_risky(&mut reg, true);
+        assert!(reg.current().is_some(), "a risky call is held");
+
+        // Reach back in time rather than sleeping out the real timeout.
+        reg.pending[0].opened = Instant::now() - GATE_TIMEOUT - Duration::from_secs(1);
+        let resolved = reg.expire();
+
+        assert_eq!(resolved.len(), 1);
+        assert!(
+            matches!(resolved[0].decision, Decision::Expired),
+            "recorded as expired, never as a decision a human made"
+        );
+        assert_eq!(
+            answer(&rx),
+            "",
+            "an empty answer is 'proceed'; anything else denies a command \
+             nobody ever looked at"
+        );
+    }
+
+    #[test]
+    fn a_cockpit_nobody_is_watching_does_not_gate_at_all() {
+        // Even allowing on expiry, holding the call for the full timeout first
+        // would stall every risky command on the machine by two minutes to
+        // reach a foregone conclusion.
+        let mut reg = GateRegistry::new();
+        let rx = open_risky(&mut reg, false);
+
+        assert!(reg.current().is_none(), "nothing is held");
+        assert_eq!(answer(&rx), "", "and the agent is answered immediately");
+    }
+
+    #[test]
+    fn a_cockpit_someone_is_using_still_gates() {
+        // The other half: unattended-means-allow must not disable gating for
+        // the person actually sitting there.
+        let mut reg = GateRegistry::new();
+        let _rx = open_risky(&mut reg, true);
+        assert!(reg.current().is_some());
+        assert_eq!(reg.current().unwrap().risk.rule, "vcs-force-push");
+    }
+
+    #[test]
+    fn an_expired_gate_is_not_logged_as_an_approval() {
+        // "Nobody was there" and "I approved this" must never read the same in
+        // the audit log.
+        assert_eq!(
+            ResolvedGate {
+                label: "p".into(),
+                tool: "Bash".into(),
+                summary: "git push --force".into(),
+                rule: "vcs-force-push",
+                waited: GATE_TIMEOUT,
+                decision: Decision::Expired,
+            }
+            .verb(),
+            "expired unanswered"
+        );
     }
 
     #[test]
