@@ -1,20 +1,23 @@
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use armada_core::{Geometry, VesselId};
+use armada_core::Geometry;
+use armada_pty::SharedGrid;
+use armada_tmux::{KeyInput, Lens, LensEvent, Server, Target};
 use crossterm::ExecutableCommand;
-use crossterm::terminal::{Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::terminal::{Clear, ClearType};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
-use crate::fleet::Fleet;
+use crate::fleet::{Fleet, Selection};
 use crate::hooks::{HookEvent, HookServer};
-use crate::input::{Key, KeyDecoder, Stdin, read_stdin};
+use crate::input::{Input, Key, KeyDecoder, Stdin, read_stdin};
 use crate::ledger::Ledger;
+use crate::locate::Place;
 use crate::notify;
 use crate::spawn::{Outcome, SpawnPrompt};
 use crate::survey::{Finding, Survey};
@@ -43,6 +46,7 @@ enum Wake {
     Output,
     Hook(HookEvent),
     Survey(Finding),
+    Lens(LensEvent),
 }
 
 /// How long without a keystroke before we assume you have walked away, and a
@@ -52,20 +56,37 @@ enum Wake {
 /// pane already says the same thing, louder.
 const AWAY_AFTER: Duration = Duration::from_secs(30);
 
-/// Detach from an attached vessel. Ctrl-] — the telnet escape.
+/// Step back out of an agent's terminal. Ctrl-] — the telnet escape.
 ///
-/// Deliberately not Ctrl-C: while attached, Ctrl-C belongs to the agent. A
-/// supervisor that swallowed it could not be used to interrupt anything.
-const DETACH: u8 = 0x1d;
+/// Deliberately not Ctrl-C: that belongs to the agent. A supervisor that
+/// swallowed it could not be used to interrupt anything.
+const STEP_OUT: u8 = 0x1d;
 
-/// What the cockpit is doing.
+/// Names Armada's own tmux server, so that a test or a second setup can have
+/// one apart. `off` runs agents directly under the cockpit instead.
+const TMUX_ENV: &str = "ARMADA_TMUX";
+
+/// What the keyboard is doing.
 pub enum Mode {
-    /// The cockpit proper.
+    /// Moving around the fleet.
     Fleet,
-    /// Choosing a directory and command for a new vessel.
+    /// Choosing a directory and command for a new session.
     Spawn(Box<SpawnPrompt>),
-    /// The terminal belongs to one vessel; keystrokes pass straight through.
-    Attached(VesselId),
+    /// Asking before something that cannot be undone.
+    Confirm(Confirm),
+    /// Typing into this session.
+    Focus(Selection),
+}
+
+/// Something worth a second keystroke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirm {
+    /// Stop the selected session.
+    Kill,
+    /// Stop everything Armada started, and quit.
+    StopAll,
+    /// Quit, which ends sessions that run directly under the cockpit.
+    Quit,
 }
 
 pub struct App {
@@ -83,9 +104,19 @@ pub struct App {
     /// Terminal size as of the last poll, so a resize is noticed without
     /// depending on a `SIGWINCH` handler.
     terminal_size: (u16, u16),
-    /// Set when the screen no longer matches what the renderer believes is on
-    /// it, so the next draw must repaint everything rather than a diff.
-    needs_full_redraw: bool,
+    /// Shows and reaches panes in the user's own tmux, and the history of any
+    /// tmux session. `None` only if its thread could not be started.
+    lens: Option<Lens>,
+    /// What the lens last managed to show.
+    lens_shows: Option<Target>,
+    /// A pane that turned out to be gone.
+    lens_lost: Option<Target>,
+    /// Whether the focused session has the whole screen.
+    zoomed: bool,
+    /// Lines scrolled back from the live screen of the selected session.
+    back: usize,
+    /// What `back` applies to. Moving on to another session starts it afresh.
+    back_of: Option<Selection>,
     /// The hook endpoint supervised sessions report to. `None` if it could not
     /// be bound — the cockpit still works, with inferred states only.
     hooks: Option<HookServer>,
@@ -102,7 +133,8 @@ impl App {
             .map(|home| vec![PathBuf::from(home).join("Projects")])
             .unwrap_or_default();
 
-        let mut fleet = Fleet::new(preview_geometry(terminal_size));
+        let server = private_server();
+        let mut fleet = Fleet::new(preview_geometry(terminal_size), server.clone());
 
         // Hooks are what turn guessed states into observed ones. If the
         // endpoint cannot be bound the cockpit still runs — it just goes back
@@ -121,7 +153,12 @@ impl App {
         });
 
         let tx = waker.clone();
-        let survey = Survey::spawn(move |finding| drop(tx.send(Wake::Survey(finding)))).ok();
+        let survey = Survey::spawn(server, move |finding| {
+            drop(tx.send(Wake::Survey(finding)));
+        })
+        .ok();
+        let tx = waker.clone();
+        let lens = Lens::spawn(move |event| drop(tx.send(Wake::Lens(event)))).ok();
 
         Self {
             fleet,
@@ -135,7 +172,12 @@ impl App {
             status: None,
             project_roots: roots,
             terminal_size,
-            needs_full_redraw: false,
+            lens,
+            lens_shows: None,
+            lens_lost: None,
+            zoomed: false,
+            back: 0,
+            back_of: None,
             hooks,
             ledger: Ledger::open(),
             rules: crate::risk::Rules::load(),
@@ -154,6 +196,59 @@ impl App {
 
     pub fn status(&self) -> Option<&str> {
         self.status.as_deref()
+    }
+
+    pub fn zoomed(&self) -> bool {
+        self.zoomed
+    }
+
+    /// Lines scrolled back from the selected session's live screen.
+    pub fn back(&self) -> usize {
+        self.back
+    }
+
+    /// The screen of the selected session, if Armada can show one.
+    pub fn screen(&self) -> Option<&SharedGrid> {
+        let live = self.fleet.selected().map(|s| &s.grid);
+        let Some(wanted) = self.lens_target() else {
+            return live;
+        };
+        // Whatever the lens showed before may have been a different session.
+        let ready = self
+            .lens_shows
+            .as_ref()
+            .is_some_and(|t| t.pane == wanted.pane && t.server == wanted.server);
+        self.lens
+            .as_ref()
+            .filter(|_| ready)
+            .map(Lens::grid)
+            .or(live)
+    }
+
+    /// Whether the selected session's pane has gone since it was found.
+    pub fn pane_lost(&self) -> bool {
+        self.lens_lost.is_some() && self.lens_lost == self.lens_target()
+    }
+
+    /// What the lens should be looking at: a pane Armada has no client on, or
+    /// the past of one it does.
+    fn lens_target(&self) -> Option<Target> {
+        if let Some(session) = self.fleet.selected() {
+            let name = session.hosted.as_ref().filter(|_| self.back > 0)?;
+            return Some(Target {
+                server: self.fleet.server()?.clone(),
+                pane: format!("={name}:"),
+                back: self.back,
+            });
+        }
+        match &self.fleet.selected_external()?.place {
+            Place::Pane(pane) => Some(Target {
+                server: Server::users(),
+                pane: pane.clone(),
+                back: self.back,
+            }),
+            _ => None,
+        }
     }
 
     pub fn uptime(&self) -> Duration {
@@ -216,7 +311,7 @@ impl App {
                     // A lone ESC is only distinguishable from the start of an
                     // escape sequence by the input going quiet.
                     if !dirty && let Some(event) = self.decoder.flush_pending_escape() {
-                        self.on_key(&event.key);
+                        self.on_event(&event);
                         dirty = true;
                     }
                 }
@@ -233,6 +328,8 @@ impl App {
                 dirty = true;
             }
 
+            self.follow_selection();
+
             if dirty && last_frame.is_none_or(|t| t.elapsed() >= MIN_FRAME) {
                 self.draw(terminal)?;
                 last_frame = Some(Instant::now());
@@ -243,19 +340,61 @@ impl App {
     }
 
     fn draw(&mut self, terminal: &mut Tui) -> io::Result<()> {
-        if matches!(self.mode, Mode::Attached(_)) {
-            return self.render_attached();
-        }
-        // While attached, the vessel wrote all over the screen without the
-        // renderer's knowledge. Drawing a diff against that stale belief would
-        // leave the agent's output behind the cockpit, so discard it and
-        // repaint in full.
-        if self.needs_full_redraw {
-            force_repaint(terminal)?;
-            self.needs_full_redraw = false;
-        }
         terminal.draw(|frame| ui::draw(frame, self))?;
         Ok(())
+    }
+
+    /// Keep everything that depends on the selection in step with it.
+    fn follow_selection(&mut self) {
+        let selection = self.fleet.selection().cloned();
+        if self.back_of != selection {
+            self.back_of = selection.clone();
+            self.back = 0;
+        }
+
+        if let Mode::Focus(target) = &self.mode {
+            let over = if Some(target) != selection.as_ref() {
+                // Never let keystrokes meant for one agent reach another.
+                Some("that session is gone")
+            } else if self.pane_lost() {
+                Some("that pane has closed")
+            } else {
+                let exited = |s: &crate::fleet::Session| {
+                    matches!(s.state(), crate::fleet::SessionState::Exited(_))
+                };
+                self.fleet
+                    .selected()
+                    .is_some_and(exited)
+                    .then_some("the agent has exited")
+            };
+            if let Some(why) = over {
+                self.step_out();
+                self.status = Some(why.into());
+            }
+        }
+
+        let target = self.lens_target();
+        if let Some(lens) = &mut self.lens {
+            lens.look(target);
+        }
+    }
+
+    fn on_lens(&mut self, event: LensEvent) {
+        match event {
+            LensEvent::Shown { target, oldest } => {
+                let current = self.lens_target().is_some_and(|t| t.pane == target.pane);
+                if oldest && current && target.back < self.back {
+                    self.back = target.back;
+                    if target.back == 0 {
+                        self.status =
+                            Some("nothing to scroll: this agent keeps its own history".into());
+                    }
+                }
+                self.lens_shows = Some(target);
+                self.lens_lost = None;
+            }
+            LensEvent::Lost(target) => self.lens_lost = Some(target),
+        }
     }
 
     /// Handle one wake-up. Returns whether the screen may have changed.
@@ -265,10 +404,11 @@ impl App {
                 // Typing into an attached agent is being here just as much as
                 // moving around the fleet is.
                 self.last_interaction = Instant::now();
-                self.on_input(&bytes)?;
+                self.on_input(&bytes);
             }
-            // Nobody can reach us any more. Exiting stops the vessels too,
-            // which is right: they were only reachable through this process.
+            // Nobody can reach us any more. Agents on the tmux server carry on;
+            // any running directly under the cockpit end with it, which is
+            // right, since nothing else could reach them.
             Wake::Stdin(Stdin::Closed) => self.should_quit = true,
             // Cleared before the output is read, so none can go unannounced.
             // `Fleet::tick` decides whether it changed anything.
@@ -277,6 +417,8 @@ impl App {
                 return Ok(false);
             }
             Wake::Hook(event) => self.on_hook(&event),
+            Wake::Lens(event) => self.on_lens(event),
+            Wake::Survey(Finding::Hosted(listed)) => self.fleet.set_hosted(listed),
             Wake::Survey(Finding::Sessions(found)) => self.fleet.set_discovered(found),
             Wake::Survey(Finding::Activity {
                 session_id,
@@ -286,15 +428,62 @@ impl App {
         Ok(true)
     }
 
-    fn on_input(&mut self, bytes: &[u8]) -> io::Result<()> {
-        if let Mode::Attached(id) = &self.mode {
-            let id = id.clone();
-            return self.pump_attached(&id, bytes);
-        }
+    fn on_input(&mut self, bytes: &[u8]) {
         for event in self.decoder.feed(bytes) {
-            self.on_key(&event.key);
+            self.on_event(&event);
         }
-        Ok(())
+    }
+
+    /// Handle one keystroke, in whichever mode the one before it left us.
+    fn on_event(&mut self, event: &Input) {
+        if !matches!(self.mode, Mode::Focus(_)) {
+            return self.on_key(&event.key);
+        }
+        match &event.key {
+            _ if event.bytes == [STEP_OUT] => self.step_out(),
+            Key::ShiftPageUp => self.scroll(true),
+            Key::ShiftPageDown => self.scroll(false),
+            _ => {
+                // Typing is about the live screen, so return to it.
+                self.back = 0;
+                self.type_into_selected(event);
+            }
+        }
+    }
+
+    fn type_into_selected(&mut self, event: &Input) {
+        if let Some(id) = self.fleet.selected_id() {
+            // As it arrived. Re-encoding a decoded keystroke would lose exactly
+            // what a full-screen agent cares about.
+            self.fleet.write_input(&id, &event.bytes);
+        } else if let (Some(target), Some(lens)) = (self.lens_target(), &self.lens) {
+            lens.send(&target.server, &target.pane, vec![for_pane(event)]);
+        }
+    }
+
+    /// Scroll the selected session by half a screen.
+    fn scroll(&mut self, up: bool) {
+        let direct = self.fleet.selected().is_some_and(|s| s.hosted.is_none());
+        if direct {
+            self.status = Some("scrolling back needs tmux".into());
+            return;
+        }
+        let step = usize::from(self.view().rows / 2).max(1);
+        self.back = if up {
+            self.back + step
+        } else {
+            self.back.saturating_sub(step)
+        };
+    }
+
+    /// The space the selected session's screen is drawn in.
+    fn view(&self) -> Geometry {
+        if self.zoomed {
+            let (cols, rows) = self.terminal_size;
+            Geometry::new(cols, rows.saturating_sub(1))
+        } else {
+            preview_geometry(self.terminal_size)
+        }
     }
 
     /// Take the hook socket back once the cockpit that took it has exited.
@@ -366,117 +555,66 @@ impl App {
         notify::send(title, &notify::summarise(&body, 120));
     }
 
-    /// Forward keystrokes to the attached vessel and paint its screen.
-    fn pump_attached(&mut self, id: &VesselId, bytes: &[u8]) -> io::Result<()> {
-        // Raw bytes go through untouched. Re-encoding a decoded keystroke would
-        // lose exactly what a full-screen agent cares about.
-        match bytes.iter().position(|b| *b == DETACH) {
-            Some(at) => {
-                if at > 0 {
-                    self.fleet.write_input(id, &bytes[..at]);
-                }
-                self.detach()?;
-            }
-            None => {
-                if !bytes.is_empty() {
-                    self.fleet.write_input(id, bytes);
-                }
-            }
+    /// Start typing into the selected session.
+    fn focus(&mut self, zoomed: bool) {
+        let Some(selection) = self.fleet.selection().cloned() else {
+            self.status = Some("no session selected".into());
+            return;
+        };
+        if let Some(external) = self.fleet.selected_external()
+            && !matches!(external.place, Place::Pane(_))
+        {
+            self.status = Some(format!(
+                "{} is not in tmux, so only its own terminal can reach it",
+                external.label
+            ));
+            return;
         }
-        Ok(())
+        self.mode = Mode::Focus(selection);
+        self.zoomed = zoomed;
+        self.fit_selected();
     }
 
-    fn render_attached(&mut self) -> io::Result<()> {
-        let Mode::Attached(id) = &self.mode else {
-            return Ok(());
-        };
-        let Some(session) = self.fleet.get(id) else {
-            return Ok(());
-        };
-
-        let mut out = io::stdout();
-        let mut wrote = false;
-        while let Some(frame) = session.grid.next_frame() {
-            out.write_all(&frame.payload)?;
-            wrote = true;
-        }
-        if wrote {
-            out.flush()?;
-        }
-        Ok(())
-    }
-
-    fn attach(&mut self) -> io::Result<()> {
-        // A discovered session's terminal belongs to whoever started it, so this
-        // is a jump, not an attach: it moves your tmux client away from Armada
-        // and Ctrl-] will not bring you back, because Armada stops receiving
-        // your keystrokes the moment you leave. Say so, in the pane you land
-        // in, since that is the only place you will still be looking.
-        if let Some(external) = self.fleet.selected_external() {
-            let label = external.label.clone();
-            self.status = Some(match (&external.tmux, tmux_pane()) {
-                (Some(pane), Some(home)) => {
-                    if jump_to_tmux_pane(pane, &home) {
-                        format!("jumped to {label} — tmux switch-client -t {home} to come back")
-                    } else {
-                        format!("could not switch to {label}")
-                    }
-                }
-                // Switching a tmux client we are not part of would move
-                // somebody else's view with no way for us to signpost a return.
-                (Some(_), None) => format!(
-                    "{label} is in tmux but Armada is not — run armada inside tmux to jump to it"
-                ),
-                (None, _) => format!(
-                    "{label} is not in tmux; Armada cannot reach a terminal it did not start"
-                ),
-            });
-            return Ok(());
-        }
-
-        let Some(id) = self.fleet.selected_id() else {
-            self.status = Some("no vessel selected".into());
-            return Ok(());
-        };
-
-        // Leave the cockpit's alternate screen before handing the terminal
-        // over. The vessel manages its own buffer, and nesting the two would
-        // leave whichever exits second in the wrong one.
-        io::stdout().execute(LeaveAlternateScreen)?;
-        io::stdout().execute(crossterm::cursor::Show)?;
-
-        // The vessel has been living at preview size; give it the whole
-        // terminal now that it owns it.
-        let full = Geometry::new(self.terminal_size.0, self.terminal_size.1);
-        self.fleet.resize_one(&id, full);
-
-        // A resize forces a keyframe, so the first paint is a full screen.
-        self.mode = Mode::Attached(id);
-        self.render_attached()?;
-        Ok(())
-    }
-
-    fn detach(&mut self) -> io::Result<()> {
-        if let Mode::Attached(id) = &self.mode {
-            let id = id.clone();
-            self.fleet.resize_one(&id, self.fleet.geometry());
-            self.status = Some(format!("detached from {}", short_id(&id)));
-        }
+    fn step_out(&mut self) {
         self.mode = Mode::Fleet;
+        self.back = 0;
+        if self.zoomed {
+            self.zoomed = false;
+            self.fit_selected();
+        }
+    }
 
-        // The vessel may have selected the alternate buffer itself — any
-        // full-screen agent does — in which case entering it again is a no-op.
-        // Leaving first means the cockpit's buffer is entered from a known
-        // state rather than inherited from whatever the agent left behind.
-        //
-        // This is belt-and-braces, not the fix: mutation testing shows the
-        // forced repaint below is what actually restores the cockpit, and
-        // removing these two lines alone breaks nothing observable.
-        io::stdout().execute(LeaveAlternateScreen)?;
-        io::stdout().execute(EnterAlternateScreen)?;
-        io::stdout().execute(crossterm::cursor::Hide)?;
-        self.needs_full_redraw = true;
-        Ok(())
+    /// Size the selected session to where it is drawn. Panes in somebody else's
+    /// tmux are never resized: they may be open there too.
+    fn fit_selected(&mut self) {
+        if let Some(id) = self.fleet.selected_id() {
+            let view = self.view();
+            self.fleet.resize_one(&id, view);
+        }
+    }
+
+    fn quit(&mut self) {
+        if self.fleet.bound_to_cockpit() > 0 {
+            self.mode = Mode::Confirm(Confirm::Quit);
+        } else {
+            self.should_quit = true;
+        }
+    }
+
+    fn confirmed(&mut self, what: Confirm) {
+        match what {
+            Confirm::Kill => {
+                if let Some(id) = self.fleet.kill_selected() {
+                    let label = self.fleet.get(&id).map(|s| s.label.clone());
+                    self.status = Some(format!("stopped {}", label.unwrap_or_default()));
+                }
+            }
+            Confirm::StopAll => {
+                self.fleet.stop_all();
+                self.should_quit = true;
+            }
+            Confirm::Quit => self.should_quit = true,
+        }
     }
 
     fn on_key(&mut self, key: &Key) {
@@ -501,7 +639,15 @@ impl App {
                     }
                 }
             },
-            Mode::Attached(_) => {}
+            Mode::Confirm(what) => {
+                let what = *what;
+                self.mode = Mode::Fleet;
+                if matches!(key, Key::Char('y' | 'Y')) {
+                    self.confirmed(what);
+                }
+            }
+            // Handled before decoding got this far.
+            Mode::Focus(_) => {}
             Mode::Fleet => self.on_fleet_key(key),
         }
     }
@@ -510,7 +656,14 @@ impl App {
         self.status = None;
 
         match key {
-            Key::Char('q') | Key::Ctrl('c') => self.should_quit = true,
+            Key::Char('q') | Key::Ctrl('c') => self.quit(),
+            Key::Char('Q') => {
+                if self.fleet.running() > 0 {
+                    self.mode = Mode::Confirm(Confirm::StopAll);
+                } else {
+                    self.should_quit = true;
+                }
+            }
             Key::Char('n') => {
                 let candidates = SpawnPrompt::discover(&self.project_roots);
                 self.mode = Mode::Spawn(Box::new(SpawnPrompt::new(candidates, "claude")));
@@ -519,7 +672,7 @@ impl App {
             Key::Char('k') | Key::Up => self.fleet.select_prev(),
             Key::Char('g') => {
                 if !self.fleet.select_next_needing_attention() {
-                    self.status = Some("no vessel is waiting on you".into());
+                    self.status = Some("nothing is waiting on you".into());
                 }
             }
             Key::Char('x') => {
@@ -534,11 +687,10 @@ impl App {
                             .map(|p| format!(" (pid {p})"))
                             .unwrap_or_default()
                     ));
+                } else if self.fleet.selected_id().is_some() {
+                    self.mode = Mode::Confirm(Confirm::Kill);
                 } else {
-                    match self.fleet.kill_selected() {
-                        Some(id) => self.status = Some(format!("killed {}", short_id(&id))),
-                        None => self.status = Some("no vessel selected".into()),
-                    }
+                    self.status = Some("no session selected".into());
                 }
             }
             Key::Char('d') => {
@@ -546,14 +698,13 @@ impl App {
                     self.status =
                         Some("discovered sessions disappear on their own when they exit".into());
                 } else if self.fleet.dismiss_selected().is_none() {
-                    self.status = Some("only finished vessels can be dismissed".into());
+                    self.status = Some("only finished sessions can be dismissed".into());
                 }
             }
-            Key::Enter => {
-                if let Err(e) = self.attach() {
-                    self.status = Some(format!("attach failed: {e}"));
-                }
-            }
+            Key::Enter => self.focus(false),
+            Key::Char('z') => self.focus(true),
+            Key::PageUp | Key::ShiftPageUp => self.scroll(true),
+            Key::PageDown | Key::ShiftPageDown => self.scroll(false),
             Key::Char('?') => {
                 let log = self
                     .ledger
@@ -561,7 +712,7 @@ impl App {
                     .map(|l| l.path().display().to_string())
                     .unwrap_or_else(|| "not available".into());
                 self.status = Some(format!(
-                    "n new · j/k select · g waiting · ⏎ attach (^] back) · x kill · d dismiss · q quit  ·  risky commands logged to {log}"
+                    "n new · j/k select · g waiting · ⏎ type · z zoom · ^] back · PgUp scroll · x stop · d dismiss · q quit · Q stop all  ·  risk log {log}"
                 ));
             }
             _ => {}
@@ -582,21 +733,14 @@ impl App {
         }
         self.terminal_size = size;
 
-        match &self.mode {
-            // An attached vessel owns the whole terminal.
-            Mode::Attached(id) => {
-                let id = id.clone();
-                self.fleet.resize_one(&id, Geometry::new(size.0, size.1));
-            }
-            _ => {
-                let geometry = preview_geometry(size);
-                self.fleet.resize_all(geometry);
-                // Not `Terminal::resize`: it calls `clear`, which queries the
-                // cursor position and waits for the reply on stdin — which our
-                // own reader owns. See `force_repaint`.
-                force_repaint(terminal)?;
-            }
+        self.fleet.resize_all(preview_geometry(size));
+        if self.zoomed {
+            self.fit_selected();
         }
+        // Not `Terminal::resize`: it calls `clear`, which queries the cursor
+        // position and waits for the reply on stdin — which our own reader
+        // owns. See `force_repaint`.
+        force_repaint(terminal)?;
         Ok(true)
     }
 }
@@ -607,38 +751,31 @@ fn bind_hooks(waker: &Sender<Wake>) -> Option<HookServer> {
     HookServer::bind(&dir, move |event| drop(tx.send(Wake::Hook(event)))).ok()
 }
 
-/// Armada's own tmux pane, if it is running inside tmux.
-fn tmux_pane() -> Option<String> {
-    std::env::var("TMUX_PANE").ok().filter(|s| !s.is_empty())
-}
-
-/// Move the user's tmux client to a pane, leaving a note on how to return.
-///
-/// The registry records a pane as `session:@window.%pane`; the `%pane` id is
-/// globally unique in tmux, so it is the only part needed and the only part
-/// that stays valid if the window is moved.
-///
-/// The message matters as much as the switch. Once the client moves, Armada
-/// receives no further input — there is no key it can offer to bring you back,
-/// so the way back has to be written where you will be looking.
-fn jump_to_tmux_pane(target: &str, home_pane: &str) -> bool {
-    let pane = target.rsplit('.').next().unwrap_or(target);
-    let switched = tmux(&["switch-client", "-t", pane]);
-    if switched {
-        let note = format!("armada: switch-client -t {home_pane} to return");
-        tmux(&["display-message", "-d", "4000", &note]);
+/// Armada's own tmux server, unless tmux is missing or was declined.
+fn private_server() -> Option<Server> {
+    let name = std::env::var(TMUX_ENV).unwrap_or_else(|_| "armada".into());
+    if name == "off" {
+        return None;
     }
-    switched
+    let home = std::env::var_os("HOME")?;
+    Server::private(&name, &PathBuf::from(home).join(".armada")).ok()
 }
 
-fn tmux(args: &[&str]) -> bool {
-    std::process::Command::new("tmux")
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+/// A keystroke in the form a pane in somebody else's tmux needs it.
+fn for_pane(event: &Input) -> KeyInput {
+    KeyInput::Named(match &event.key {
+        Key::Up => "Up",
+        Key::Down => "Down",
+        Key::Left => "Left",
+        Key::Right => "Right",
+        Key::Home => "Home",
+        Key::End => "End",
+        Key::PageUp => "PPage",
+        Key::PageDown => "NPage",
+        Key::BackTab => "BTab",
+        Key::Paste(text) => return KeyInput::Paste(text.clone()),
+        _ => return KeyInput::Raw(event.bytes.clone()),
+    })
 }
 
 /// The hook shim, which lives beside the cockpit binary.
@@ -684,28 +821,9 @@ fn short_session(id: &str) -> String {
         .collect()
 }
 
-/// The last six characters of a vessel id: enough to tell them apart on screen.
-pub fn short_id(id: &VesselId) -> String {
-    let s = id.as_str();
-    s.chars()
-        .skip(s.chars().count().saturating_sub(6))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn short_ids_are_the_tail_of_the_full_id() {
-        let id = VesselId::from_raw("vsl_01M1H3HSMS00042");
-        assert_eq!(short_id(&id), "S00042");
-    }
-
-    #[test]
-    fn short_ids_survive_an_unexpectedly_short_id() {
-        assert_eq!(short_id(&VesselId::from_raw("ab")), "ab");
-    }
 
     #[test]
     fn preview_geometry_is_smaller_than_the_terminal() {

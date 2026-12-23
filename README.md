@@ -11,12 +11,25 @@ start sessions of its own, and it finds the ones you started elsewhere.
 
 - **Fleet:** Claude Code and Antigravity (`agy`) sessions anywhere on the machine, alongside the
   ones Armada started, with a count of how many need you.
-- **Live preview and attach** for sessions Armada started.
+- **Live terminals:** see a session in full colour and type into it without leaving Armada, both
+  for sessions it started and for ones already in your tmux.
 - **Activity:** tools, skills, MCP servers and token use, read from Claude Code's transcripts.
 - **Risk log:** commands such as a force-push or `rm -rf` are highlighted and recorded.
 
-Quitting Armada currently stops the sessions it started. It never affects sessions you started
-elsewhere.
+- **Sessions outlive it.** Agents started from Armada keep running when it quits or crashes, and
+  are there when you open it again.
+
+## How it uses tmux
+
+Agents you start from Armada run on a tmux server of its own (`tmux -L armada`), separate from
+yours and with its own configuration. Your tmux settings are never read or changed.
+
+For agents already running in *your* tmux, Armada takes pictures of the pane and sends your
+keystrokes to it. It never resizes or stops those panes. Sessions outside tmux are listed, but only
+their own terminal can show them.
+
+Without tmux, Armada still works, but agents it starts stop when it quits. It says so on screen and
+asks first.
 
 ## Armada cannot block anything
 
@@ -39,7 +52,7 @@ States Armada has guessed are drawn dimmer than those it was told.
 
 ## Building
 
-Requires Rust 1.85+ (edition 2024).
+Requires Rust 1.85+ (edition 2024). tmux is strongly recommended to run it, and required for the tests.
 
 ```bash
 cargo build --release

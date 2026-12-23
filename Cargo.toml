@@ -6,6 +6,7 @@ members = [
     "crates/armada-hook",
     "crates/armada-pty",
     "crates/armada-run",
+    "crates/armada-tmux",
     "crates/armada-tui",
 ]
 

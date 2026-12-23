@@ -73,6 +73,18 @@ impl SharedGrid {
         GridSink(Arc::clone(&self.0))
     }
 
+    /// Feed output that did not come from a PTY, all at once: nobody can see a
+    /// half-applied screen.
+    pub fn sink_bytes(&self, bytes: &[u8]) {
+        self.sink().on_bytes(bytes);
+    }
+
+    /// Read the screen cell by cell, for a renderer. Output waits while `f`
+    /// runs, so it should do no more than copy.
+    pub fn read<T>(&self, f: impl FnOnce(&vt100::Screen) -> T) -> T {
+        f(self.lock().screen())
+    }
+
     pub fn next_frame(&self) -> Option<TermFrame> {
         self.lock().next_frame()
     }

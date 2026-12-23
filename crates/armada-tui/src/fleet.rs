@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -6,8 +6,10 @@ use std::time::{Duration, Instant};
 use armada_adapter::claude_code::{Activity, mint_session_id};
 use armada_core::{ExitReason, Geometry, VesselId};
 use armada_pty::{SharedGrid, Vessel, VesselRegistry, VesselSpec};
+use armada_tmux::{Hosted, NewSession, Server};
 
 use crate::hooks::HookEvent;
+use crate::locate::Place;
 
 /// Output seen more recently than this counts as "working".
 const WORKING_WINDOW: Duration = Duration::from_millis(750);
@@ -15,6 +17,10 @@ const WORKING_WINDOW: Duration = Duration::from_millis(750);
 /// A vessel that has produced nothing at all for this long is still starting up
 /// rather than idle.
 const STARTUP_GRACE: Duration = Duration::from_millis(1500);
+
+/// How long a new session may be missing from a listing before that means it has
+/// ended.
+const SETTLED: Duration = Duration::from_secs(4);
 
 /// What a vessel appears to be doing.
 ///
@@ -84,10 +90,15 @@ impl SessionState {
 /// One supervised agent session and everything the cockpit knows about it.
 ///
 /// The `Vessel` itself lives in the registry, addressed by id. This is the
-/// cockpit's view: what to call it, where it runs, its screen, and what the
-/// transcript says it has been doing.
+/// cockpit's view: what to call it, where it runs, and its screen.
 pub struct Session {
     pub id: VesselId,
+    /// The vessel drawing this session. Not the same as `id`: a hosted session
+    /// outlives its client, and gets a new one if that dies.
+    client: VesselId,
+    /// The name of its session on Armada's tmux server. `None` means it runs
+    /// directly under the cockpit and ends with it.
+    pub hosted: Option<String>,
     /// The Claude Code session id, when this vessel is one. Hook events carry
     /// it, which is how they attribute themselves to a vessel.
     pub session_id: Option<String>,
@@ -177,11 +188,15 @@ impl Session {
 
 /// The set of sessions the cockpit is supervising, and which one has focus.
 ///
-/// Vessels are owned by a [`VesselRegistry`] and addressed by id; `Fleet` adds
-/// the ordering and per-session metadata a list UI needs. Keeping ownership in
-/// the registry is what lets a daemon take over later without restructuring.
+/// Agents run on a private tmux server when there is one, and what the cockpit
+/// holds is only a client of theirs. That is what lets it quit, crash or be
+/// upgraded without taking them with it.
 pub struct Fleet {
     registry: VesselRegistry,
+    server: Option<Server>,
+    /// Hosted sessions this cockpit has ended. A listing taken just before
+    /// would otherwise bring them back.
+    ended: HashSet<String>,
     sessions: HashMap<VesselId, Session>,
     order: Vec<VesselId>,
     /// Claude Code session id to vessel, so a hook event can find its vessel.
@@ -200,8 +215,7 @@ pub struct Fleet {
     hook_binary: Option<PathBuf>,
     hook_socket: Option<PathBuf>,
     /// Agent sessions running elsewhere on this machine, from every agent
-    /// Armada can discover. Read-only: their terminals belong to whoever
-    /// started them.
+    /// Armada can discover. Their terminals belong to whoever started them.
     external: Vec<Discovered>,
     /// Hook-reported state for sessions Armada did not start, by session id.
     ///
@@ -216,9 +230,11 @@ pub struct Fleet {
 }
 
 impl Fleet {
-    pub fn new(geometry: Geometry) -> Self {
+    pub fn new(geometry: Geometry, server: Option<Server>) -> Self {
         Self {
             registry: VesselRegistry::new(),
+            server,
+            ended: HashSet::new(),
             sessions: HashMap::new(),
             order: Vec::new(),
             by_session: HashMap::new(),
@@ -309,9 +325,9 @@ impl Fleet {
 
     /// The selected vessel, if the selection is on one Armada owns.
     ///
-    /// Returns `None` when a discovered session is selected: those cannot be
-    /// attached to, killed, or gated, and quietly acting on the wrong one would
-    /// be worse than doing nothing.
+    /// Returns `None` when a discovered session is selected: those are not
+    /// Armada's to resize or kill, and quietly acting on the wrong one would be
+    /// worse than doing nothing.
     pub fn selected(&self) -> Option<&Session> {
         match &self.selection {
             Some(Selection::Owned(id)) => self.get(id),
@@ -324,6 +340,14 @@ impl Fleet {
             Some(Selection::Owned(id)) => Some(id.clone()),
             _ => None,
         }
+    }
+
+    pub fn selection(&self) -> Option<&Selection> {
+        self.selection.as_ref()
+    }
+
+    pub fn server(&self) -> Option<&Server> {
+        self.server.as_ref()
     }
 
     /// The selected discovered session, if the selection is on one.
@@ -387,24 +411,43 @@ impl Fleet {
             }
         }
 
-        let mut spec = VesselSpec::new(&program)
-            .args(args)
-            .cwd(cwd)
-            .geometry(self.geometry);
-        if let Some(socket) = &self.hook_socket {
-            spec = spec.env("ARMADA_SOCK", socket.to_string_lossy());
-        }
+        let label = label_for(cwd);
+        let id = VesselId::generate();
+        let (client, grid, hosted) = match &self.server {
+            Some(server) => {
+                // The whole id, not its readable tail: names must not collide
+                // with sessions another cockpit has started.
+                let name = id.as_str().to_string();
+                let argv: Vec<String> = std::iter::once(program).chain(args).collect();
+                server.start(&NewSession {
+                    name: &name,
+                    label: &label,
+                    command,
+                    agent_session: session_id.as_deref(),
+                    cwd,
+                    argv: &argv,
+                    geometry: self.geometry,
+                })?;
+                let (client, grid) = self.open(server.client(&name, self.geometry))?;
+                (client, grid, Some(name))
+            }
+            None => {
+                let spec = VesselSpec::new(&program)
+                    .args(args)
+                    .cwd(cwd)
+                    .geometry(self.geometry);
+                let (client, grid) = self.open(spec)?;
+                (client, grid, None)
+            }
+        };
 
-        let (vessel, grid) = Vessel::spawn_with_grid(spec)?;
-        let id = vessel.id().clone();
-        let notify = Arc::clone(&self.on_output);
-        grid.on_output(move || notify());
-
-        let session = Session {
+        self.insert(Session {
             id: id.clone(),
-            session_id: session_id.clone(),
+            client,
+            hosted,
+            session_id,
             observed: None,
-            label: label_for(cwd),
+            label,
             cwd: cwd.to_path_buf(),
             command: command.to_string(),
             grid,
@@ -413,17 +456,108 @@ impl Fleet {
             last_output: Instant::now(),
             exit: None,
             drawn: None,
-        };
-
-        self.registry.adopt(vessel);
-        if let Some(sid) = &session.session_id {
-            self.by_session.insert(sid.clone(), id.clone());
-        }
-        self.sessions.insert(id.clone(), session);
-        self.order.push(id.clone());
+        });
         self.selection = Some(Selection::Owned(id.clone()));
         self.last_index = self.order.len() - 1;
         Ok(id)
+    }
+
+    /// Start a vessel and wire up its output.
+    fn open(&mut self, spec: VesselSpec) -> armada_pty::Result<(VesselId, SharedGrid)> {
+        let (vessel, grid) = Vessel::spawn_with_grid(spec)?;
+        let notify = Arc::clone(&self.on_output);
+        grid.on_output(move || notify());
+        Ok((self.registry.adopt(vessel), grid))
+    }
+
+    fn insert(&mut self, session: Session) {
+        if let Some(sid) = &session.session_id {
+            self.by_session.insert(sid.clone(), session.id.clone());
+        }
+        self.order.push(session.id.clone());
+        self.sessions.insert(session.id.clone(), session);
+    }
+
+    /// Bring the fleet in line with what is on Armada's tmux server: sessions
+    /// from before this cockpit started, ones another cockpit starts, and how
+    /// any of them have ended.
+    pub fn set_hosted(&mut self, listed: Vec<Hosted>) {
+        for h in &listed {
+            if self.ended.contains(&h.name) {
+                continue;
+            }
+            match self.by_name(&h.name) {
+                Some(id) => self.refresh_hosted(&id, h),
+                None => self.adopt_hosted(h),
+            }
+        }
+        self.ended.retain(|n| listed.iter().any(|h| &h.name == n));
+
+        for session in self.sessions.values_mut() {
+            let gone = session
+                .hosted
+                .as_ref()
+                .is_some_and(|n| !listed.iter().any(|h| &h.name == n));
+            // The listing may have been taken just before the session started.
+            if gone && session.exit.is_none() && session.uptime() > SETTLED {
+                session.exit = Some(ExitReason::Eof);
+            }
+        }
+        self.reconcile_selection();
+    }
+
+    fn by_name(&self, name: &str) -> Option<VesselId> {
+        self.sessions
+            .values()
+            .find(|s| s.hosted.as_deref() == Some(name))
+            .map(|s| s.id.clone())
+    }
+
+    fn adopt_hosted(&mut self, h: &Hosted) {
+        let Some(server) = &self.server else { return };
+        let spec = server.client(&h.name, self.geometry);
+        let Ok((client, grid)) = self.open(spec) else {
+            return;
+        };
+        self.insert(Session {
+            id: VesselId::generate(),
+            client,
+            hosted: Some(h.name.clone()),
+            session_id: h.agent_session.clone(),
+            observed: None,
+            label: h.label.clone(),
+            cwd: h.cwd.clone(),
+            command: h.command.clone(),
+            grid,
+            spawned: Instant::now()
+                .checked_sub(h.age)
+                .unwrap_or_else(Instant::now),
+            last_bytes: 0,
+            last_output: Instant::now(),
+            exit: h.exit,
+            drawn: None,
+        });
+    }
+
+    fn refresh_hosted(&mut self, id: &VesselId, h: &Hosted) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        session.exit = h.exit;
+        // The client died but the session did not: draw it with a new one.
+        let lost = self
+            .registry
+            .get(&session.client)
+            .is_none_or(|client| !client.is_running());
+        if lost
+            && let Some(server) = &self.server
+            && let Ok((client, grid)) = self.open(server.client(&h.name, self.geometry))
+            && let Some(session) = self.sessions.get_mut(id)
+        {
+            self.registry.remove(&session.client);
+            session.client = client;
+            session.grid = grid;
+        }
     }
 
     /// Be told when any vessel started from now on produces output.
@@ -566,8 +700,24 @@ impl Fleet {
 
     /// Replace the discovered rows with what a survey just found.
     pub fn set_discovered(&mut self, mut found: Vec<Discovered>) {
-        // Armada mints the session id for what it spawns, so its own vessels
-        // are excluded exactly rather than guessed at.
+        // An agent found inside one of Armada's own sessions says which session
+        // it is now. The id given at the start does not last: `/clear` and
+        // `/resume` both change it, and agents other than Claude Code never
+        // had one.
+        for d in &found {
+            if let Place::Hosted(name) = &d.place
+                && let Some(id) = self.by_name(name)
+                && let Some(session) = self.sessions.get_mut(&id)
+                && session.session_id.as_ref() != Some(&d.id)
+            {
+                if let Some(old) = session.session_id.replace(d.id.clone()) {
+                    self.by_session.remove(&old);
+                }
+                session.observed = self.external_observed.remove(&d.id);
+                self.by_session.insert(d.id.clone(), id);
+            }
+        }
+
         found.retain(|d| !self.by_session.contains_key(&d.id));
 
         let live =
@@ -606,8 +756,11 @@ impl Fleet {
                 changed = true;
             }
 
+            // A client ending says nothing about a hosted session. Those are
+            // reported on by the server, through `set_hosted`.
             if session.exit.is_none()
-                && let Some(vessel) = self.registry.get(id)
+                && session.hosted.is_none()
+                && let Some(vessel) = self.registry.get(&session.client)
             {
                 session.exit = vessel.try_exit();
             }
@@ -621,17 +774,43 @@ impl Fleet {
         changed
     }
 
-    /// Stop the selected vessel and its process group. The session stays in the
+    /// Stop the selected session and everything running in it. It stays in the
     /// list, showing how it ended.
     pub fn kill_selected(&mut self) -> Option<VesselId> {
         let id = self.selected_id()?;
-        if let Some(vessel) = self.registry.get_mut(&id) {
-            let reason = vessel.terminate().ok();
-            if let Some(session) = self.sessions.get_mut(&id) {
-                session.exit = reason.or(Some(ExitReason::Killed));
-            }
-        }
+        self.kill(&id);
         Some(id)
+    }
+
+    fn kill(&mut self, id: &VesselId) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        if session.exit.is_some() {
+            return;
+        }
+        if let (Some(name), Some(server)) = (&session.hosted, &self.server) {
+            let _ = server.kill(name);
+            self.ended.insert(name.clone());
+            session.exit = Some(ExitReason::Killed);
+        } else if let Some(vessel) = self.registry.get_mut(&session.client) {
+            session.exit = vessel.terminate().ok().or(Some(ExitReason::Killed));
+        }
+    }
+
+    /// Stop every session Armada started.
+    pub fn stop_all(&mut self) {
+        for id in self.order.clone() {
+            self.kill(&id);
+        }
+    }
+
+    /// How many running sessions would end if the cockpit did.
+    pub fn bound_to_cockpit(&self) -> usize {
+        self.sessions
+            .values()
+            .filter(|s| s.hosted.is_none() && s.exit.is_none())
+            .count()
     }
 
     /// Remove finished sessions from the list.
@@ -640,11 +819,16 @@ impl Fleet {
         // Only a finished vessel can be dismissed; a running one must be
         // killed first, deliberately.
         self.sessions.get(&id)?.exit?;
-        self.registry.remove(&id);
-        if let Some(session) = self.sessions.remove(&id)
-            && let Some(sid) = session.session_id
-        {
+        let session = self.sessions.remove(&id)?;
+        self.registry.remove(&session.client);
+        if let Some(sid) = session.session_id {
             self.by_session.remove(&sid);
+        }
+        // tmux keeps the session of an exited agent until told otherwise.
+        if let (Some(name), Some(server)) = (session.hosted, &self.server)
+            && self.ended.insert(name.clone())
+        {
+            let _ = server.kill(&name);
         }
         self.order.retain(|x| x != &id);
         self.reconcile_selection();
@@ -658,8 +842,8 @@ impl Fleet {
             return;
         }
         self.geometry = geometry;
-        for id in &self.order {
-            if let Some(vessel) = self.registry.get_mut(id) {
+        for id in self.registry.ids() {
+            if let Some(vessel) = self.registry.get_mut(&id) {
                 let _ = vessel.resize(geometry);
             }
         }
@@ -667,21 +851,21 @@ impl Fleet {
 
     /// Resize a single vessel, without changing the fleet's pane geometry.
     ///
-    /// Used when one vessel is attached and owns the whole terminal while the
-    /// rest stay at preview size.
+    /// Used when one vessel is zoomed to the whole terminal while the rest stay
+    /// at preview size.
     pub fn resize_one(&mut self, id: &VesselId, geometry: Geometry) {
-        if let Some(vessel) = self.registry.get_mut(id) {
+        if let Some(session) = self.sessions.get(id)
+            && let Some(vessel) = self.registry.get_mut(&session.client)
+        {
             let _ = vessel.resize(geometry);
         }
     }
 
-    pub fn geometry(&self) -> Geometry {
-        self.geometry
-    }
-
     /// Send bytes to a vessel's terminal input.
     pub fn write_input(&mut self, id: &VesselId, bytes: &[u8]) {
-        if let Some(vessel) = self.registry.get_mut(id) {
+        if let Some(session) = self.sessions.get(id)
+            && let Some(vessel) = self.registry.get_mut(&session.client)
+        {
             // A vessel whose child just exited rejects writes with EIO. That is
             // a race we lose routinely, not an error worth surfacing.
             let _ = vessel.write_input(bytes);
@@ -750,9 +934,8 @@ pub struct Discovered {
     /// The last thing a hook said about this session, if Armada's hook is
     /// installed globally and this session has run a tool since.
     pub reported: Option<Observed>,
-    /// Present only when the session runs in tmux — the one way to reach a
-    /// terminal Armada does not own.
-    pub tmux: Option<String>,
+    /// Where its terminal is, which decides whether Armada can show it.
+    pub place: Place,
     pub pid: Option<i32>,
     pub cwd: Option<PathBuf>,
 }
@@ -815,7 +998,7 @@ mod tests {
 
     #[test]
     fn selection_wraps_in_both_directions() {
-        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
         fleet.order = vec![
             VesselId::from_raw("a"),
             VesselId::from_raw("b"),
@@ -836,7 +1019,7 @@ mod tests {
             status: "no recent status".into(),
             status_needs_you: false,
             reported: None,
-            tmux: None,
+            place: Place::Elsewhere,
             pid: None,
             cwd: None,
         }
@@ -855,7 +1038,7 @@ mod tests {
         // looked the session up in `by_session` — which only ever holds what
         // Armada spawned — and returned None, so every event from every other
         // session on the machine was received and thrown away.
-        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
         fleet.external = vec![discovered("claude", "sid-1")];
 
         assert_eq!(
@@ -878,7 +1061,7 @@ mod tests {
     fn a_hook_report_outranks_the_registry_status() {
         // The registry `status` field is a leftover, not a heartbeat: a session
         // that stopped to ask a question still reads "busy 3s" there forever.
-        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
         let mut row = discovered("claude", "sid-1");
         row.status = "busy 3s".into();
         fleet.external = vec![row];
@@ -893,7 +1076,7 @@ mod tests {
     fn answering_a_discovered_session_clears_its_report() {
         // Otherwise the row keeps claiming to need you after you have replied,
         // and the attention counter never comes back down.
-        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
         fleet.external = vec![discovered("claude", "sid-1")];
 
         fleet.apply_hook(&stop_hook("sid-1"));
@@ -913,7 +1096,7 @@ mod tests {
         // Discovery runs every three seconds; a hook fires the instant a tool
         // does. Dropping the report because the row does not exist yet would
         // lose the first event of every new session on the machine.
-        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
         assert!(fleet.apply_hook(&stop_hook("sid-1")).is_none());
 
         fleet.external = vec![discovered("claude", "sid-1")];
@@ -923,7 +1106,7 @@ mod tests {
 
     #[test]
     fn reports_land_on_the_session_that_sent_them() {
-        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
         fleet.external = vec![discovered("claude", "sid-1"), discovered("claude", "sid-2")];
 
         fleet.apply_hook(&HookEvent::PreToolUse {
@@ -946,7 +1129,7 @@ mod tests {
         // Four rows with the cursor in the middle, deliberately: with three and
         // the cursor at the end, clamping happens to land on the right row and
         // the test would pass either way.
-        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
         fleet.external = vec![
             discovered("claude", "a"),
             discovered("claude", "b"),
@@ -978,7 +1161,7 @@ mod tests {
 
     #[test]
     fn the_cursor_falls_back_to_a_neighbour_when_its_own_row_disappears() {
-        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
         fleet.external = vec![
             discovered("claude", "a"),
             discovered("claude", "b"),
@@ -1007,8 +1190,47 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_found_inside_an_owned_session_is_that_session() {
+        // `/clear` gives Claude Code a new session id. Without this the same
+        // agent would be listed twice, and the owned row would never hear from
+        // its hooks again.
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
+        let (client, grid) = fleet.open(VesselSpec::new("cat")).unwrap();
+        let id = VesselId::from_raw("one");
+        fleet.insert(Session {
+            id: id.clone(),
+            client,
+            hosted: Some("name".into()),
+            session_id: Some("old".into()),
+            observed: None,
+            label: "armada".into(),
+            cwd: "/".into(),
+            command: "claude".into(),
+            grid,
+            spawned: Instant::now(),
+            last_bytes: 0,
+            last_output: Instant::now(),
+            exit: None,
+            drawn: None,
+        });
+
+        // The hook can get here before discovery does.
+        assert!(fleet.apply_hook(&stop_hook("new")).is_none());
+        let mut found = discovered("claude", "new");
+        found.place = Place::Hosted("name".into());
+        fleet.set_discovered(vec![found]);
+
+        assert!(fleet.external.is_empty(), "it must not be listed twice");
+        assert!(fleet.get(&id).unwrap().state().needs_you());
+        assert_eq!(
+            fleet.apply_hook(&stop_hook("new")).as_deref(),
+            Some("armada")
+        );
+    }
+
+    #[test]
     fn an_emptied_fleet_clears_the_cursor() {
-        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
         fleet.external = vec![discovered("claude", "a")];
         fleet.reconcile_selection();
         assert!(fleet.selected_external().is_some());
@@ -1021,7 +1243,7 @@ mod tests {
 
     #[test]
     fn selection_on_an_empty_fleet_is_harmless() {
-        let mut fleet = Fleet::new(Geometry::new(80, 24));
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
         fleet.select_next();
         fleet.select_prev();
         assert!(fleet.selected().is_none());
@@ -1031,7 +1253,7 @@ mod tests {
 
 /// A row's identity, so the cursor survives the list changing around it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Selection {
+pub enum Selection {
     Owned(VesselId),
     Discovered(String),
 }

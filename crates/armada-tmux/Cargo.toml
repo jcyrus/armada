@@ -1,0 +1,13 @@
+[package]
+name = "armada-tmux"
+description = "Armada's use of tmux: a private server that keeps agents alive, and a window onto panes elsewhere."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+armada-core = { workspace = true }
+armada-pty = { path = "../armada-pty" }

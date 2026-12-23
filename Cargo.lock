@@ -75,12 +75,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "armada-tmux"
+version = "0.0.1"
+dependencies = [
+ "armada-core",
+ "armada-pty",
+]
+
+[[package]]
 name = "armada-tui"
 version = "0.0.1"
 dependencies = [
  "armada-adapter",
  "armada-core",
  "armada-pty",
+ "armada-tmux",
  "crossterm",
  "ratatui",
  "serde",

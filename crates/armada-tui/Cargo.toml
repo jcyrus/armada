@@ -16,6 +16,7 @@ path = "src/main.rs"
 armada-adapter = { path = "../armada-adapter" }
 armada-core = { workspace = true }
 armada-pty = { path = "../armada-pty" }
+armada-tmux = { path = "../armada-tmux" }
 crossterm = "0.29.0"
 ratatui = "0.30"
 serde = { workspace = true }

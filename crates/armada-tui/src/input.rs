@@ -22,6 +22,10 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
+    ShiftPageUp,
+    ShiftPageDown,
+    /// Text pasted in one go, without the markers around it.
+    Paste(String),
     /// A recognised sequence we have no name for. Carries its bytes so it can
     /// still be forwarded.
     Other,
@@ -95,6 +99,15 @@ impl KeyDecoder {
             return None;
         }
 
+        if self.buf.starts_with(PASTE_START) {
+            // Held until the end marker, however many reads that takes.
+            return self
+                .buf
+                .windows(PASTE_END.len())
+                .position(|w| w == PASTE_END)
+                .map(|at| at + PASTE_END.len());
+        }
+
         match self.buf[1] {
             b'[' | b'O' => {
                 // CSI/SS3: parameters, then a final byte in @..~.
@@ -130,6 +143,10 @@ impl KeyDecoder {
     }
 }
 
+/// What a terminal puts around pasted text once asked to.
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
 fn utf8_width(first: u8) -> usize {
     match first {
         0x00..=0x7f => 1,
@@ -142,6 +159,12 @@ fn utf8_width(first: u8) -> usize {
 }
 
 fn classify(raw: &[u8]) -> Key {
+    if let Some(text) = raw
+        .strip_prefix(PASTE_START)
+        .and_then(|r| r.strip_suffix(PASTE_END))
+    {
+        return Key::Paste(String::from_utf8_lossy(text).into_owned());
+    }
     match raw {
         [0x1b] => Key::Esc,
         [0x0d] | [0x0a] => Key::Enter,
@@ -156,6 +179,8 @@ fn classify(raw: &[u8]) -> Key {
         [0x1b, b'[', b'Z'] => Key::BackTab,
         [0x1b, b'[', b'5', b'~'] => Key::PageUp,
         [0x1b, b'[', b'6', b'~'] => Key::PageDown,
+        b"\x1b[5;2~" => Key::ShiftPageUp,
+        b"\x1b[6;2~" => Key::ShiftPageDown,
         // C0 controls map to Ctrl-<key>, but not with one offset: 0x01..=0x1a
         // are the letters, while 0x1c..=0x1f are Ctrl-\, ], ^ and _, which sit
         // 0x40 below their printable forms. 0x1b is Esc and is matched above.
@@ -306,6 +331,17 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].bytes, b"\x1b[1;5A");
         assert_eq!(out[1].bytes, b"x");
+    }
+
+    #[test]
+    fn a_paste_is_one_key_however_it_is_split() {
+        let mut d = KeyDecoder::new();
+        assert!(d.feed(b"\x1b[200~line 1\nq").is_empty());
+        assert!(d.feed(b"\x1b[A \x1b[20").is_empty());
+        let out = d.feed(b"1~x");
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].key, Key::Paste("line 1\nq\x1b[A ".into()));
+        assert_eq!(out[1].key, Key::Char('x'));
     }
 
     #[test]

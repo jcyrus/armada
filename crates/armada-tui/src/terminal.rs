@@ -1,6 +1,7 @@
 use std::io::{self, Stdout, Write};
 
 use crossterm::ExecutableCommand;
+use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -36,6 +37,8 @@ impl TerminalGuard {
         let mut stdout = io::stdout();
         stdout.execute(EnterAlternateScreen)?;
         stdout.execute(crossterm::cursor::Hide)?;
+        // Pastes arrive marked, so a pasted newline is not taken for Enter.
+        stdout.execute(EnableBracketedPaste)?;
 
         let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
         Ok((Self, terminal))
@@ -52,6 +55,7 @@ impl Drop for TerminalGuard {
 fn restore() {
     let _ = disable_raw_mode();
     let mut stdout = io::stdout();
+    let _ = stdout.execute(DisableBracketedPaste);
     let _ = stdout.execute(LeaveAlternateScreen);
     let _ = stdout.execute(crossterm::cursor::Show);
     let _ = stdout.flush();

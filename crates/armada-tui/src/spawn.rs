@@ -147,6 +147,18 @@ impl SpawnPrompt {
                 }
                 Outcome::Pending
             }
+            // A path or a command, pasted. Neither has a second line.
+            Key::Paste(text) => {
+                let line = text.lines().next().unwrap_or("");
+                match self.field {
+                    Field::Directory => {
+                        self.filter.push_str(line);
+                        self.refilter();
+                    }
+                    Field::Command => self.command.push_str(line),
+                }
+                Outcome::Pending
+            }
             _ => Outcome::Pending,
         }
     }

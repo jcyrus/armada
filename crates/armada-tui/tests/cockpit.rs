@@ -1,0 +1,280 @@
+//! The cockpit end to end: the real binary, in a real terminal, on a real tmux.
+//!
+//! It is driven as a vessel through Armada's own PTY layer, which is the only
+//! way to exercise the terminal handling.
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use armada_pty::{Geometry, SharedGrid, Vessel, VesselSpec};
+
+const COLS: u16 = 140;
+const ROWS: u16 = 30;
+const STEP_OUT: &[u8] = b"\x1d";
+
+/// A home, hook socket and tmux servers of its own.
+///
+/// Without this the cockpit under test would show the developer's real
+/// sessions, type into them, and take over their cockpit's hooks.
+struct Sandbox {
+    dir: PathBuf,
+    tmux: String,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmux = format!("armada-it-{}-{n}", std::process::id());
+        let dir = PathBuf::from("/tmp").join(&tmux);
+        std::fs::create_dir_all(dir.join("Projects/demo")).expect("create a sandbox");
+        Self { dir, tmux }
+    }
+
+    /// Where the pretend user's own tmux server listens.
+    fn users_socket(&self) -> String {
+        self.dir.join("user.sock").to_string_lossy().into_owned()
+    }
+
+    fn users_tmux(&self, args: &[&str]) -> String {
+        let out = Command::new("tmux")
+            .args(["-f", "/dev/null", "-S", &self.users_socket()])
+            .args(args)
+            .env_remove("TMUX")
+            .output()
+            .expect("run tmux");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn cockpit_with(&self, tmux: &str) -> Cockpit {
+        let spec = VesselSpec::new(env!("CARGO_BIN_EXE_armada"))
+            .geometry(Geometry::new(COLS, ROWS))
+            .cwd(self.dir.join("Projects/demo"))
+            .env("HOME", self.dir.to_string_lossy())
+            .env("SHELL", "/bin/sh")
+            .env("ARMADA_SOCKET_DIR", self.dir.join("s").to_string_lossy())
+            .env("ARMADA_TMUX", tmux)
+            .env("TMUX", format!("{},1,0", self.users_socket()));
+        let (vessel, grid) = Vessel::spawn_with_grid(spec).expect("spawn the cockpit");
+        let cockpit = Cockpit { vessel, grid };
+        cockpit.expect("FLEET");
+        cockpit
+    }
+
+    fn cockpit(&self) -> Cockpit {
+        self.cockpit_with(&self.tmux)
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        for select in [["-L", &self.tmux], ["-S", &self.users_socket()]] {
+            let _ = Command::new("tmux")
+                .args(select)
+                .arg("kill-server")
+                .output();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct Cockpit {
+    vessel: Vessel,
+    grid: SharedGrid,
+}
+
+impl Cockpit {
+    fn keys(&mut self, bytes: &[u8]) {
+        self.vessel.write_input(bytes).unwrap();
+    }
+
+    #[track_caller]
+    fn until(&self, what: &str, check: impl Fn(&str) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !check(&self.grid.contents()) {
+            assert!(
+                Instant::now() < deadline,
+                "never happened: {what}\n{}",
+                self.grid.contents()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[track_caller]
+    fn expect(&self, text: &str) {
+        self.until(text, |s| s.contains(text));
+    }
+
+    #[track_caller]
+    fn expect_gone(&self, text: &str) {
+        self.until(&format!("no {text}"), |s| !s.contains(text));
+    }
+
+    /// Start `command` in the first directory offered.
+    #[track_caller]
+    fn start(&mut self, command: &str) {
+        self.keys(b"n");
+        self.expect("START A");
+        self.keys(b"\t\x7f\x7f\x7f\x7f\x7f\x7f");
+        self.keys(command.as_bytes());
+        self.expect(&format!("run  {command}"));
+        self.keys(b"\r");
+        self.expect(&format!("\u{b7} {command}"));
+    }
+
+    #[track_caller]
+    fn quits(mut self, keys: &[u8]) {
+        self.keys(keys);
+        let reason = self
+            .vessel
+            .wait(Duration::from_secs(5))
+            .expect("the cockpit should exit");
+        assert!(reason.is_clean(), "cockpit exited badly: {reason:?}");
+    }
+}
+
+#[test]
+fn typing_zooming_and_stepping_out_all_leave_the_cockpit_intact() {
+    let sandbox = Sandbox::new();
+    let mut c = sandbox.cockpit();
+    c.start("sh");
+
+    // Typing happens beside the fleet, which stays on screen.
+    c.keys(b"\r");
+    c.expect("back to the fleet");
+    // `q` belongs to the shell now. If it reached the cockpit it would quit.
+    c.keys(b"echo q-$((40+2))\r");
+    c.expect("q-42");
+    c.expect("FLEET");
+
+    // The alternate screen, with colours, is what full-screen agents use.
+    c.keys(b"printf '\\033[?1049h\\033[31mALT-%s\\n' SCREEN\r");
+    c.expect("ALT-SCREEN");
+    c.keys(STEP_OUT);
+    c.expect("new");
+
+    c.keys(b"z");
+    c.expect_gone("FLEET");
+    c.expect("ALT-SCREEN");
+    c.keys(b"stty size\r");
+    c.expect(&format!("{} {COLS}", ROWS - 1));
+    c.keys(STEP_OUT);
+    for pane in ["FLEET", "ACTIVITY", "ARTIFACTS", "ALT-SCREEN"] {
+        c.expect(pane);
+    }
+    c.quits(b"q");
+}
+
+#[test]
+fn agents_survive_the_cockpit_being_killed() {
+    let sandbox = Sandbox::new();
+    let mut c = sandbox.cockpit();
+    c.start("sh");
+    c.keys(b"\recho still-$((40+2))\r");
+    c.expect("still-42");
+    let pid = c.vessel.pid().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-9", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    drop(c);
+
+    let mut c = sandbox.cockpit();
+    c.expect("\u{b7} sh");
+    c.expect("still-42");
+
+    // Quitting normally leaves it too, and stopping it needs a yes.
+    c.keys(b"xn");
+    c.expect("new");
+    c.quits(b"q");
+
+    let mut c = sandbox.cockpit();
+    c.expect("still-42");
+    c.keys(b"x");
+    c.expect("Stop ");
+    c.keys(b"y");
+    c.expect("killed");
+    c.keys(b"d");
+    c.expect_gone("killed");
+    c.quits(b"q");
+}
+
+#[test]
+fn an_exit_is_shown_and_typing_stops() {
+    let sandbox = Sandbox::new();
+    let mut c = sandbox.cockpit();
+    c.start("sh");
+    c.keys(b"\rexit 7\r");
+    c.expect("exit 7");
+    c.expect("the agent has exited");
+    c.quits(b"q");
+}
+
+#[test]
+fn a_session_in_the_users_own_tmux_can_be_seen_and_typed_into() {
+    let sandbox = Sandbox::new();
+    sandbox.users_tmux(&[
+        "new-session",
+        "-d",
+        "-x",
+        "70",
+        "-y",
+        "12",
+        "--",
+        "/usr/bin/env",
+        "sh",
+        "-c",
+        "echo THEIR-PANE; exec cat",
+    ]);
+    let pid = sandbox.users_tmux(&["list-panes", "-a", "-F", "#{pane_pid}"]);
+    let registry = sandbox.dir.join(".claude/sessions");
+    std::fs::create_dir_all(&registry).unwrap();
+    std::fs::write(
+        registry.join("1.json"),
+        format!(r#"{{"pid":{pid},"sessionId":"abc","cwd":"/x/theirs","kind":"interactive"}}"#),
+    )
+    .unwrap();
+
+    let mut c = sandbox.cockpit();
+    c.expect("THEIR-PANE");
+    c.keys(b"\r");
+    c.expect("back to the fleet");
+    c.keys(b"hi there; \x1b[200~pasted\x1b[201~\r");
+    // Once as typed, once repeated by `cat`.
+    c.until("the line arrives", |s| {
+        s.matches("hi there; pasted").count() == 2
+    });
+    c.keys(STEP_OUT);
+
+    // It is not Armada's to resize or stop.
+    let size = sandbox.users_tmux(&["list-panes", "-a", "-F", "#{pane_width}x#{pane_height}"]);
+    assert_eq!(size, "70x12");
+    c.keys(b"x");
+    c.expect("not started by Armada");
+
+    sandbox.users_tmux(&["kill-server"]);
+    c.expect("No agents yet");
+    c.quits(b"q");
+}
+
+#[test]
+fn without_tmux_quitting_asks_first() {
+    let sandbox = Sandbox::new();
+    let mut c = sandbox.cockpit_with("off");
+    c.expect("no tmux");
+    c.start("sh");
+    c.keys(b"\recho direct-$((40+2))\r");
+    c.expect("direct-42");
+    c.keys(STEP_OUT);
+    c.expect("new");
+    c.keys(b"q");
+    c.expect("will stop");
+    c.quits(b"y");
+}

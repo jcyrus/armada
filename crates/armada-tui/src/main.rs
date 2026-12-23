@@ -3,11 +3,9 @@
 //! A keyboard-first terminal UI for supervising every AI agent session on this
 //! machine from one screen.
 //!
-//! At this stage the cockpit owns its vessels in-process: there is no daemon.
-//! That is deliberate for a local-only tool — a daemon exists to let sessions
-//! outlive their client and to serve remote ones, and neither is needed yet.
-//! The consequence is stated plainly rather than hidden: **quitting the cockpit
-//! stops every agent it started.**
+//! Agents it starts run on a tmux server of its own, so quitting the cockpit
+//! leaves them running and the next one picks them up. Without tmux they run
+//! directly under the cockpit and end with it, which it says on screen.
 
 mod app;
 mod fleet;
@@ -15,6 +13,7 @@ mod hooks;
 mod input;
 mod install;
 mod ledger;
+mod locate;
 mod notify;
 mod redact;
 mod risk;
@@ -49,13 +48,19 @@ OPTIONS:
     -V, --version   Show version
 
 KEYS:
-    n         start a new vessel (pick a directory, confirm the command)
+    n         start a session (pick a directory, confirm the command)
     j / k     move the selection
-    ⏎         attach to the selected vessel; Ctrl-] detaches
-    g         jump to the next vessel waiting on you
-    x         kill the selected vessel and its process group
-    d         dismiss a finished vessel from the list
-    q, ^C     quit (this stops every vessel)
+    Enter     type into the selected session; Ctrl-] steps back out
+    z         the same, with the whole screen
+    PgUp/PgDn scroll back (with Shift while typing into a session)
+    g         jump to the next session waiting on you
+    x         stop the selected session
+    d         dismiss a finished session from the list
+    q, ^C     quit; sessions keep running
+    Q         stop every session Armada started, and quit
+
+ENVIRONMENT:
+    ARMADA_TMUX   name of Armada's own tmux server, or \"off\" to do without
 ";
 
 fn main() -> ExitCode {

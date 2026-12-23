@@ -1,11 +1,14 @@
+mod term;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 
-use crate::app::{App, Mode, short_id};
+use crate::app::{App, Confirm, Mode};
 use crate::fleet::{FleetItem, Session, SessionState, short_duration};
+use crate::locate::Place;
 use crate::spawn::{Field, SpawnPrompt};
 
 /// Dim, for anything the cockpit inferred rather than observed.
@@ -38,6 +41,11 @@ pub fn preview_area(cols: u16, rows: u16) -> (u16, u16) {
 }
 
 pub fn draw(frame: &mut Frame, app: &App) {
+    if app.zoomed() {
+        draw_zoomed(frame, app);
+        return;
+    }
+
     // There is no gate bar. Nothing is ever blocked, so there is never a
     // decision pending: a risky command is noticed on the status line and in
     // the ledger, after it has already been allowed.
@@ -56,6 +64,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
     if let Mode::Spawn(prompt) = app.mode() {
         draw_spawn_modal(frame, frame.area(), prompt);
+    }
+    if let Mode::Confirm(what) = app.mode() {
+        draw_confirm(frame, frame.area(), app, *what);
     }
 }
 
@@ -104,6 +115,14 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         spans.push(Span::styled(
             "rules.toml unreadable — using defaults",
             Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    if fleet.server().is_none() {
+        spans.push(Span::styled("  ·  ", INFERRED));
+        spans.push(Span::styled(
+            "no tmux — agents stop when Armada quits",
+            Style::new().fg(Color::Yellow),
         ));
     }
 
@@ -202,12 +221,12 @@ fn state_style(state: &SessionState) -> (&'static str, Style) {
 
 fn draw_fleet(frame: &mut Frame, area: Rect, app: &App) {
     let fleet = app.fleet();
-    let block = pane("FLEET", true);
+    let block = pane("FLEET", !matches!(app.mode(), Mode::Focus(_)));
 
     if fleet.is_empty() {
         frame.render_widget(
             Paragraph::new(vec![
-                Line::from(Span::styled("No vessels yet.", INFERRED)),
+                Line::from(Span::styled("No agents yet.", INFERRED)),
                 Line::from(""),
                 Line::from(vec![
                     Span::styled("Press ", INFERRED),
@@ -223,6 +242,7 @@ fn draw_fleet(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     let mut rows: Vec<Line> = Vec::new();
+    let mut selected_row = 0;
     let owned_count = fleet.ids().len();
 
     for (i, item) in fleet.items().into_iter().enumerate() {
@@ -235,12 +255,19 @@ fn draw_fleet(frame: &mut Frame, area: Rect, app: &App) {
             )));
         }
         let selected = i == fleet.selected_index();
+        if selected {
+            selected_row = rows.len();
+        }
         rows.push(match item {
             FleetItem::Owned(session) => fleet_row(session, selected),
             FleetItem::External(session) => external_row(session, selected),
         });
     }
 
+    // Keep the selection in view when the list outgrows the pane.
+    let height = area.height.saturating_sub(2) as usize;
+    let top = (selected_row + 1).saturating_sub(height);
+    let rows = rows.split_off(top);
     frame.render_widget(Paragraph::new(rows).block(block), area);
 }
 
@@ -276,9 +303,8 @@ fn fleet_row(session: &Session, selected: bool) -> Line<'static> {
 
 /// A session Armada did not start.
 ///
-/// Rendered dim throughout, including when selected. These cannot be attached
-/// to or killed — Armada does not own their terminal — and looking as
-/// controllable as an owned vessel would invite exactly that mistake.
+/// Dim throughout, and marked by whether Armada can reach it: it may be typed
+/// into, but never resized or stopped.
 fn external_row(session: &crate::fleet::Discovered, selected: bool) -> Line<'static> {
     let (marker, marker_style) = if session.needs_you() {
         (
@@ -307,7 +333,14 @@ fn external_row(session: &crate::fleet::Discovered, selected: bool) -> Line<'sta
             if selected { OBSERVED } else { INFERRED },
         ),
         Span::styled(session.detail(), INFERRED),
-        Span::styled(if session.tmux.is_some() { "  tmux" } else { "" }, INFERRED),
+        Span::styled(
+            if matches!(session.place, Place::Pane(_)) {
+                "  tmux"
+            } else {
+                ""
+            },
+            INFERRED,
+        ),
     ])
 }
 
@@ -397,7 +430,7 @@ fn draw_artifacts(frame: &mut Frame, area: Rect, app: &App) {
             )),
         ],
         None => vec![Line::from(Span::styled(
-            "Changed files appear here once a vessel is selected.",
+            "Changed files appear here once a session is selected.",
             INFERRED,
         ))],
     };
@@ -411,36 +444,135 @@ fn draw_artifacts(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
-    let Some(session) = app.fleet().selected() else {
-        frame.render_widget(
-            Paragraph::new(Span::styled("No vessel selected.", INFERRED))
-                .block(pane("PREVIEW", false))
-                .wrap(Wrap { trim: true }),
-            area,
-        );
-        return;
+    let fleet = app.fleet();
+    let mut title = match (fleet.selected(), fleet.selected_external()) {
+        (Some(s), _) => format!("{} · {}", s.label, truncate(&s.command, 20)),
+        (_, Some(e)) => format!("{} · {}", truncate(&e.label, 40), e.agent),
+        _ => "PREVIEW".into(),
     };
+    if app.back() > 0 {
+        title.push_str(&format!(" · {} lines back", app.back()));
+    }
+    let focused = matches!(app.mode(), Mode::Focus(_));
+    let block = pane(&title, focused);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    draw_screen(frame, inner, app);
+}
 
-    let title = format!(
-        "{} · {} · {}",
-        session.label,
-        truncate(&session.command, 20),
-        short_id(&session.id)
+/// One session and one line saying how to get back.
+fn draw_zoomed(frame: &mut Frame, app: &App) {
+    let [bar, body] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(frame.area());
+    let fleet = app.fleet();
+    let label = match (fleet.selected(), fleet.selected_external()) {
+        (Some(s), _) => s.label.clone(),
+        (_, Some(e)) => e.label.clone(),
+        _ => String::new(),
+    };
+    let mut spans = vec![
+        Span::styled(
+            format!(" {label} "),
+            Style::new()
+                .fg(Color::Black)
+                .bg(ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("  ^] back to the fleet", INFERRED),
+    ];
+    if app.back() > 0 {
+        spans.push(Span::styled(
+            format!("  ·  {} lines back", app.back()),
+            OBSERVED,
+        ));
+    }
+    let waiting = fleet.needing_attention();
+    if waiting > 0 {
+        spans.push(Span::styled(
+            format!("  ·  {waiting} need you"),
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        ));
+    }
+    if let Some(status) = app.status() {
+        spans.push(Span::styled(
+            format!("  ·  {status}"),
+            Style::new().fg(Color::Yellow),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), bar);
+    draw_screen(frame, body, app);
+}
+
+/// The selected session's terminal, or why there is none to show.
+fn draw_screen(frame: &mut Frame, area: Rect, app: &App) {
+    let external = app.fleet().selected_external();
+    let message = if app.pane_lost() {
+        "This pane has closed."
+    } else if let Some(grid) = app.screen() {
+        let cursor = term::draw(grid, area, frame.buffer_mut());
+        if matches!(app.mode(), Mode::Focus(_))
+            && app.back() == 0
+            && let Some(cursor) = cursor
+        {
+            frame.set_cursor_position(cursor);
+        }
+        return;
+    } else if external.is_some_and(|e| matches!(e.place, Place::Pane(_))) {
+        "Opening its pane…"
+    } else if external.is_some() {
+        "This session is not running in tmux, so only its own terminal can show it. \
+         Start agents from Armada with n, or inside tmux, to see and use them here."
+    } else {
+        "No session selected."
+    };
+    frame.render_widget(
+        Paragraph::new(Span::styled(message, INFERRED)).wrap(Wrap { trim: true }),
+        area,
     );
+}
 
-    // The vessel is sized to this pane, so its rows map 1:1. Only the tail is
-    // shown if the pane is shorter than the grid: the interesting output is
-    // always the most recent.
-    let inner_rows = area.height.saturating_sub(2) as usize;
-    let rows = session.grid.rows();
-    let start = rows.len().saturating_sub(inner_rows);
-
-    let lines: Vec<Line> = rows[start..]
-        .iter()
-        .map(|r| Line::from(Span::styled(r.clone(), OBSERVED)))
-        .collect();
-
-    frame.render_widget(Paragraph::new(lines).block(pane(&title, true)), area);
+fn draw_confirm(frame: &mut Frame, area: Rect, app: &App, what: Confirm) {
+    let fleet = app.fleet();
+    let question = match what {
+        Confirm::Kill => format!(
+            "Stop {}?",
+            fleet.selected().map_or("this session", |s| &s.label)
+        ),
+        Confirm::StopAll => format!("Stop all {} running and quit?", fleet.running()),
+        Confirm::Quit => format!(
+            "Quit? {} running without tmux will stop.",
+            fleet.bound_to_cockpit()
+        ),
+    };
+    let width = (question.chars().count() as u16 + 6)
+        .max(34)
+        .min(area.width);
+    let modal = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + area.height.saturating_sub(5) / 2,
+        width,
+        height: 5.min(area.height),
+    };
+    let key = |k: &'static str| Span::styled(k, Style::new().add_modifier(Modifier::BOLD));
+    frame.render_widget(Clear, modal);
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(format!(" {question}")),
+            Line::from(""),
+            Line::from(vec![
+                key(" y"),
+                Span::styled(" yes    ", INFERRED),
+                key("any other key"),
+                Span::styled(" no", INFERRED),
+            ]),
+        ])
+        .block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(Style::new().fg(Color::Yellow)),
+        ),
+        modal,
+    );
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
@@ -463,22 +595,17 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("⏎", "start"),
             ("Esc", "cancel"),
         ],
-        _ if app.fleet().selected_external().is_some() => &[
+        Mode::Confirm(_) => &[("y", "yes"), ("any other key", "no")],
+        Mode::Focus(_) => &[("^]", "back to the fleet"), ("⇧PgUp/PgDn", "scroll")],
+        Mode::Fleet => &[
             ("n", "new"),
             ("j/k", "select"),
-            // Not "attach": this leaves Armada, and Ctrl-] cannot bring you
-            // back from a session Armada does not own.
-            ("⏎", "jump (leaves armada)"),
+            ("⏎", "type"),
+            ("z", "zoom"),
             ("g", "go to waiting"),
+            ("x", "stop"),
             ("q", "quit"),
-        ],
-        _ => &[
-            ("n", "new"),
-            ("j/k", "select"),
-            ("⏎", "attach (^] back)"),
-            ("g", "go to waiting"),
-            ("x", "kill"),
-            ("q", "quit"),
+            ("?", "help"),
         ],
     };
 
@@ -502,7 +629,7 @@ fn draw_spawn_modal(frame: &mut Frame, area: Rect, prompt: &SpawnPrompt) {
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(ACCENT))
         .title(Span::styled(
-            " START A VESSEL ",
+            " START A SESSION ",
             Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
         ));
 
