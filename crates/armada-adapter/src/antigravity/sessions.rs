@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// An `agy` conversation running right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,22 +48,43 @@ fn agy_root() -> PathBuf {
     }
 }
 
-/// Every `agy` conversation currently running on this machine.
-pub fn discover() -> Vec<AgySession> {
-    discover_in(&default_presence_dir(), &default_history_path())
+/// Finds running `agy` conversations, re-reading the history only when it has
+/// changed. That file grows forever and discovery runs every few seconds.
+#[derive(Debug, Default)]
+pub struct Discoverer {
+    index: HashMap<String, Meta>,
+    /// Size and modification time of the history `index` was built from.
+    read: Option<(u64, SystemTime)>,
 }
 
-pub fn discover_in(presence_dir: &Path, history: &Path) -> Vec<AgySession> {
-    let live = live_conversations(presence_dir);
-    if live.is_empty() {
-        return Vec::new();
+impl Discoverer {
+    /// Every `agy` conversation currently running on this machine.
+    pub fn discover(&mut self) -> Vec<AgySession> {
+        self.discover_in(&default_presence_dir(), &default_history_path())
     }
 
-    let mut meta = history_index(history);
+    pub fn discover_in(&mut self, presence_dir: &Path, history: &Path) -> Vec<AgySession> {
+        let live = live_conversations(presence_dir);
+        if live.is_empty() {
+            return Vec::new();
+        }
+        let stamp = std::fs::metadata(history)
+            .and_then(|m| Ok((m.len(), m.modified()?)))
+            .ok();
+        if stamp.is_none() || stamp != self.read {
+            self.index = history_index(history);
+            self.read = stamp;
+        }
+        sessions(live, &self.index)
+    }
+}
+
+fn sessions(live: Vec<String>, meta: &HashMap<String, Meta>) -> Vec<AgySession> {
     let mut out: Vec<AgySession> = live
         .into_iter()
         .map(|id| {
-            let (workspace, last_prompt, last_activity_ms) = meta.remove(&id).unwrap_or_default();
+            let (workspace, last_prompt, last_activity_ms) =
+                meta.get(&id).cloned().unwrap_or_default();
             AgySession {
                 conversation_id: id,
                 workspace,
@@ -233,7 +254,7 @@ mod tests {
         }
 
         fn discover(&self) -> Vec<AgySession> {
-            discover_in(&self.presence, &self.history)
+            Discoverer::default().discover_in(&self.presence, &self.history)
         }
     }
 
@@ -314,7 +335,11 @@ mod tests {
 
     #[test]
     fn a_missing_presence_directory_is_not_an_error() {
-        assert!(discover_in(Path::new("/nonexistent-agy"), Path::new("/nonexistent")).is_empty());
+        assert!(
+            Discoverer::default()
+                .discover_in(Path::new("/nonexistent-agy"), Path::new("/nonexistent"))
+                .is_empty()
+        );
     }
 
     #[test]

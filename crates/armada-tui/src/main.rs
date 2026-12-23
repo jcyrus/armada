@@ -16,8 +16,10 @@ mod input;
 mod install;
 mod ledger;
 mod notify;
+mod redact;
 mod risk;
 mod spawn;
+mod survey;
 mod terminal;
 mod ui;
 
@@ -30,12 +32,7 @@ const USAGE: &str = "\
 armada — supervise every AI agent on this machine from one terminal
 
 USAGE:
-    armada [OPTIONS]
-
-COMMANDS:
-    hooks install   Report every Claude Code session on this machine to Armada
-    hooks remove    Undo that
-    hooks status    Show whether it is installed
+    armada [COMMAND]
 
 COMMANDS:
     hooks install   report every Claude Code session on this machine to the

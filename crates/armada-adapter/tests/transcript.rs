@@ -203,6 +203,30 @@ fn usage_accumulates_across_turns() {
 }
 
 #[test]
+fn a_reply_split_over_several_records_is_counted_once() {
+    let fx = Fixture::new("repeat");
+    let mut reader = fx.reader();
+    let record = |id: &str, output: u64| {
+        format!(
+            r#"{{"type":"assistant","message":{{"id":"{id}","content":[],"usage":{{"input_tokens":100,"output_tokens":{output}}}}}}}"#
+        )
+    };
+
+    let mut activity = Activity::default();
+    fx.append_line(&record("msg_1", 50));
+    fx.append_line(&record("msg_1", 50));
+    activity.apply_all(&reader.poll());
+    // The repeat can equally arrive in a later poll, or with more output.
+    fx.append_line(&record("msg_1", 70));
+    fx.append_line(&record("msg_2", 5));
+    activity.apply_all(&reader.poll());
+
+    assert_eq!(activity.turns, 2);
+    assert_eq!(activity.usage.input_tokens, 200);
+    assert_eq!(activity.usage.output_tokens, 75);
+}
+
+#[test]
 fn a_replaced_transcript_is_reread_from_the_start() {
     let fx = Fixture::new("truncate");
     let mut reader = fx.reader();

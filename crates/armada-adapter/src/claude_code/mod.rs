@@ -2,14 +2,14 @@
 //!
 //! Two independent sources of truth about a session, with different strengths:
 //!
-//! | | transcript (here) | hooks (later) |
+//! | | transcript (here) | hooks |
 //! |---|---|---|
 //! | history | complete, retroactive | only from installation onward |
 //! | token usage | yes | no |
-//! | can block a tool call | no | **yes** — this is what gates need |
+//! | what it is doing *now* | no | yes |
 //!
-//! The transcript alone is enough to show what an agent has done and what it
-//! cost. Stopping it before it acts needs hooks.
+//! Counts come from the transcript only. Counting from both would report every
+//! tool call twice.
 
 mod activity;
 mod sessions;

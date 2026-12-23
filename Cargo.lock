@@ -36,12 +36,8 @@ dependencies = [
 name = "armada-adapter"
 version = "0.0.1"
 dependencies = [
- "armada-core",
  "rustix",
- "serde",
  "serde_json",
- "thiserror 2.0.20",
- "tracing",
 ]
 
 [[package]]

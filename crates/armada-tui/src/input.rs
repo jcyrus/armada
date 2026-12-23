@@ -1,7 +1,4 @@
 use std::io::Read;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
 
 /// A keystroke, decoded far enough for the cockpit's own bindings.
 ///
@@ -174,66 +171,41 @@ fn classify(raw: &[u8]) -> Key {
     }
 }
 
+/// Something the stdin thread has to say.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stdin {
+    Bytes(Vec<u8>),
+    /// End of file: the terminal is gone and nobody can reach the cockpit.
+    ///
+    /// Explicit because silence is not evidence of it. A cockpit that could not
+    /// tell the two apart was once found spinning, four processes deep, a day
+    /// after its terminals had closed.
+    Closed,
+}
+
 /// Reads stdin on a dedicated thread, forwarding raw bytes.
 ///
 /// One long-lived reader serves both modes. Starting and stopping a thread
 /// around attach would not work anyway: a thread blocked in `read` cannot be
 /// cancelled, and bytes buffered by a second reader would be lost at the
 /// handover.
-pub struct InputReader {
-    rx: Receiver<Vec<u8>>,
-    /// Set when stdin reaches end of file.
-    ///
-    /// Without this the cockpit cannot tell "nobody has typed anything" from
-    /// "there is no longer anyone who can type": `drain` returns an empty
-    /// vector for both. A cockpit whose terminal has gone away would otherwise
-    /// spin at its full frame rate forever, which is exactly what four
-    /// day-old processes were found doing.
-    closed: Arc<AtomicBool>,
-}
-
-impl InputReader {
-    pub fn spawn() -> Self {
-        let (tx, rx) = mpsc::channel();
-        let closed = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&closed);
-        std::thread::Builder::new()
-            .name("armada:stdin".into())
-            .spawn(move || {
-                let mut stdin = std::io::stdin().lock();
-                let mut buf = [0u8; 4096];
-                loop {
-                    match stdin.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            if tx.send(buf[..n].to_vec()).is_err() {
-                                break;
-                            }
-                        }
-                        Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(_) => break,
-                    }
+pub fn read_stdin(send: impl Fn(Stdin) + Send + 'static) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("armada:stdin".into())
+        .spawn(move || {
+            let mut stdin = std::io::stdin().lock();
+            let mut buf = [0u8; 4096];
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => send(Stdin::Bytes(buf[..n].to_vec())),
+                    Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
                 }
-                flag.store(true, Ordering::Relaxed);
-            })
-            .expect("failed to spawn stdin reader");
-        Self { rx, closed }
-    }
-
-    /// Whether stdin has ended. There is no way to drive the cockpit after
-    /// this, so the only sensible response is to shut down.
-    pub fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Relaxed)
-    }
-
-    /// Everything typed since the last call. Never blocks.
-    pub fn drain(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        while let Ok(chunk) = self.rx.try_recv() {
-            out.extend_from_slice(&chunk);
-        }
-        out
-    }
+            }
+            send(Stdin::Closed);
+        })?;
+    Ok(())
 }
 
 #[cfg(test)]

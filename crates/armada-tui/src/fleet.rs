@@ -1,20 +1,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use armada_adapter::antigravity;
-use armada_adapter::claude_code::{self, Activity, TranscriptReader, mint_session_id};
+use armada_adapter::claude_code::{Activity, mint_session_id};
 use armada_core::{ExitReason, Geometry, VesselId};
 use armada_pty::{SharedGrid, Vessel, VesselRegistry, VesselSpec};
 
 use crate::hooks::HookEvent;
-
-/// How often to re-read Claude Code's session registry.
-///
-/// Slower than the render tick on purpose: this is a directory of small files,
-/// and re-reading it 20 times a second to watch for a session that appears
-/// every few minutes would be pure waste.
-const DISCOVERY_INTERVAL: Duration = Duration::from_secs(3);
 
 /// Output seen more recently than this counts as "working".
 const WORKING_WINDOW: Duration = Duration::from_millis(750);
@@ -105,16 +98,16 @@ pub struct Session {
     pub cwd: PathBuf,
     pub command: String,
     pub grid: SharedGrid,
-    pub activity: Activity,
-    transcript: Option<TranscriptReader>,
     spawned: Instant,
     last_bytes: u64,
     last_output: Instant,
     exit: Option<ExitReason>,
+    /// The state last drawn, to notice when time alone has changed it.
+    drawn: Option<SessionState>,
 }
 
 /// The last thing a hook reported about a session.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Observed {
     Running {
         tool: String,
@@ -180,12 +173,6 @@ impl Session {
     pub fn uptime(&self) -> Duration {
         self.spawned.elapsed()
     }
-
-    /// Whether this session has a transcript, i.e. whether the activity figures
-    /// mean anything. A plain `sh` vessel has none.
-    pub fn has_transcript(&self) -> bool {
-        self.transcript.as_ref().is_some_and(|t| t.is_live())
-    }
 }
 
 /// The set of sessions the cockpit is supervising, and which one has focus.
@@ -222,7 +209,10 @@ pub struct Fleet {
     /// this is what those reports become. Without it the events arrive and are
     /// thrown away, which is exactly what installing the hook is meant to fix.
     external_observed: HashMap<String, Observed>,
-    last_discovery: Option<Instant>,
+    /// What each Claude Code session has done, by session id, from transcripts.
+    activity: HashMap<String, Activity>,
+    /// Called from a reader thread when any vessel produces output.
+    on_output: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Fleet {
@@ -239,7 +229,8 @@ impl Fleet {
             hook_socket: None,
             external: Vec::new(),
             external_observed: HashMap::new(),
-            last_discovery: None,
+            activity: HashMap::new(),
+            on_output: Arc::new(|| {}),
         }
     }
 
@@ -379,14 +370,12 @@ impl Fleet {
             .is_some_and(|n| n == "claude");
 
         let mut session_id = None;
-        let mut transcript = None;
         if is_claude && !args.iter().any(|a| a == "--session-id") {
             // Choosing the id up front is what makes the transcript a lookup
             // rather than a guess, and it is the same id hook events report.
             let id = mint_session_id();
             args.push("--session-id".into());
             args.push(id.clone());
-            transcript = Some(TranscriptReader::for_session(id.clone()));
             session_id = Some(id);
 
             // Hooks turn guessed states into observed ones. Passed inline so
@@ -408,6 +397,8 @@ impl Fleet {
 
         let (vessel, grid) = Vessel::spawn_with_grid(spec)?;
         let id = vessel.id().clone();
+        let notify = Arc::clone(&self.on_output);
+        grid.on_output(move || notify());
 
         let session = Session {
             id: id.clone(),
@@ -417,12 +408,11 @@ impl Fleet {
             cwd: cwd.to_path_buf(),
             command: command.to_string(),
             grid,
-            activity: Activity::default(),
-            transcript,
             spawned: Instant::now(),
             last_bytes: 0,
             last_output: Instant::now(),
             exit: None,
+            drawn: None,
         };
 
         self.registry.adopt(vessel);
@@ -436,13 +426,32 @@ impl Fleet {
         Ok(id)
     }
 
+    /// Be told when any vessel started from now on produces output.
+    pub fn on_output(&mut self, notify: impl Fn() + Send + Sync + 'static) {
+        self.on_output = Arc::new(notify);
+    }
+
+    /// Record a session's totals so far.
+    pub fn set_activity(&mut self, session_id: String, activity: Activity) {
+        self.activity.insert(session_id, activity);
+    }
+
+    /// What the selected session has done, owned or discovered. `None` when
+    /// there is no transcript to say.
+    pub fn selected_activity(&self) -> Option<&Activity> {
+        let id = match &self.selection {
+            Some(Selection::Owned(id)) => self.get(id)?.session_id.as_deref()?,
+            _ => self.selected_external()?.id.as_str(),
+        };
+        self.activity.get(id)
+    }
+
     /// Point new vessels at the cockpit's hook endpoint.
     pub fn set_hook_endpoint(&mut self, binary: PathBuf, socket: PathBuf) {
         self.hook_binary = Some(binary);
         self.hook_socket = Some(socket);
     }
 
-    /// Apply a hook event. Returns the vessel it belonged to, if any.
     /// Record what a hook says, and report which session it belonged to.
     ///
     /// The label is what the cockpit shows; `None` means no row matches yet.
@@ -453,16 +462,6 @@ impl Fleet {
         if let Some(id) = self.by_session.get(event.session_id()).cloned()
             && let Some(session) = self.sessions.get_mut(&id)
         {
-            let _ = &id;
-            if let HookEvent::PreToolUse {
-                tool_name, summary, ..
-            } = event
-            {
-                let skill = (tool_name == "Skill")
-                    .then_some(summary.as_deref())
-                    .flatten();
-                session.activity.record_tool(tool_name, skill);
-            }
             session.observed = observed;
             return Some(session.label.clone());
         }
@@ -565,58 +564,15 @@ impl Fleet {
         items
     }
 
-    fn refresh_external(&mut self) {
-        let due = self
-            .last_discovery
-            .is_none_or(|t| t.elapsed() >= DISCOVERY_INTERVAL);
-        if !due {
-            return;
-        }
-        self.last_discovery = Some(Instant::now());
-
+    /// Replace the discovered rows with what a survey just found.
+    pub fn set_discovered(&mut self, mut found: Vec<Discovered>) {
         // Armada mints the session id for what it spawns, so its own vessels
         // are excluded exactly rather than guessed at.
-        let owned: std::collections::HashSet<&str> = self
-            .sessions
-            .values()
-            .filter_map(|s| s.session_id.as_deref())
-            .collect();
+        found.retain(|d| !self.by_session.contains_key(&d.id));
 
-        let mut found: Vec<Discovered> = claude_code::discover(armada_pty::is_alive)
-            .into_iter()
-            .filter(|e| !owned.contains(e.session_id.as_str()))
-            .map(|e| Discovered {
-                agent: "claude",
-                id: e.session_id.clone(),
-                label: e.label(),
-                // The status is a report, not a heartbeat, so it always
-                // carries its age; discovery drops it entirely once stale.
-                status: match &e.status {
-                    Some((s, age)) => format!("{} {}", s.label(), short_duration(*age)),
-                    None => "no recent status".into(),
-                },
-                status_needs_you: e.needs_you(),
-                reported: None,
-                tmux: e.tmux.clone(),
-                pid: Some(e.pid),
-            })
-            .collect();
-
-        found.extend(antigravity::discover().into_iter().map(|a| Discovered {
-            agent: "agy",
-            id: a.conversation_id.clone(),
-            label: a.label(),
-            // agy publishes no status at all, so the honest signal is when it
-            // was last asked to do something.
-            status: match a.idle_for() {
-                Some(d) => format!("last ask {}", short_duration(d)),
-                None => "no recent activity".into(),
-            },
-            status_needs_you: false,
-            reported: None,
-            tmux: None,
-            pid: None,
-        }));
+        let live =
+            |id: &String| self.by_session.contains_key(id) || found.iter().any(|d| &d.id == id);
+        self.activity.retain(|id, _| live(id));
 
         self.external = found;
         self.apply_reports();
@@ -625,19 +581,19 @@ impl Fleet {
 
     /// Copy hook reports onto the rows they belong to.
     ///
-    /// Runs every tick rather than only at discovery: discovery is on a three
-    /// second interval, and a session that has just stopped to ask you a
-    /// question should not spend those three seconds still claiming to be busy.
+    /// Runs every tick rather than only at discovery: a session that has just
+    /// stopped to ask you a question should not go on claiming to be busy until
+    /// the next survey.
     fn apply_reports(&mut self) {
         for row in &mut self.external {
             row.reported = self.external_observed.get(&row.id).cloned();
         }
     }
 
-    /// Refresh derived state: output liveness, exit status, transcript events.
-    pub fn tick(&mut self) {
-        self.refresh_external();
+    /// Refresh derived state. Returns whether anything shown has changed.
+    pub fn tick(&mut self) -> bool {
         self.apply_reports();
+        let mut changed = false;
         for id in &self.order {
             let Some(session) = self.sessions.get_mut(id) else {
                 continue;
@@ -647,19 +603,22 @@ impl Fleet {
             if bytes != session.last_bytes {
                 session.last_bytes = bytes;
                 session.last_output = Instant::now();
+                changed = true;
             }
 
-            if session.exit.is_none() {
-                if let Some(vessel) = self.registry.get(id) {
-                    session.exit = vessel.try_exit();
-                }
+            if session.exit.is_none()
+                && let Some(vessel) = self.registry.get(id)
+            {
+                session.exit = vessel.try_exit();
             }
 
-            if let Some(transcript) = &mut session.transcript {
-                let events = transcript.poll();
-                session.activity.apply_all(&events);
+            let state = Some(session.state());
+            if state != session.drawn {
+                session.drawn = state;
+                changed = true;
             }
         }
+        changed
     }
 
     /// Stop the selected vessel and its process group. The session stays in the
@@ -775,6 +734,7 @@ pub enum FleetItem<'a> {
 /// Deliberately flattened to what the fleet list needs. Claude Code and `agy`
 /// expose completely different things — a status field versus a lock file and a
 /// history log — and the cockpit should not make the operator care which.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Discovered {
     /// Which agent it is, shown so the two are never confused.
     pub agent: &'static str,
@@ -786,7 +746,7 @@ pub struct Discovered {
     /// the session was last asked something. Read through [`Self::detail`],
     /// which prefers a hook report when there is one.
     pub status: String,
-    status_needs_you: bool,
+    pub status_needs_you: bool,
     /// The last thing a hook said about this session, if Armada's hook is
     /// installed globally and this session has run a tool since.
     pub reported: Option<Observed>,
@@ -794,6 +754,7 @@ pub struct Discovered {
     /// terminal Armada does not own.
     pub tmux: Option<String>,
     pub pid: Option<i32>,
+    pub cwd: Option<PathBuf>,
 }
 
 impl Discovered {
@@ -877,6 +838,7 @@ mod tests {
             reported: None,
             tmux: None,
             pid: None,
+            cwd: None,
         }
     }
 

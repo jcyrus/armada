@@ -1,5 +1,8 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use armada_core::{Geometry, VesselId};
@@ -10,16 +13,37 @@ use ratatui::backend::CrosstermBackend;
 
 use crate::fleet::Fleet;
 use crate::hooks::{HookEvent, HookServer};
-use crate::input::{InputReader, Key, KeyDecoder};
+use crate::input::{Key, KeyDecoder, Stdin, read_stdin};
 use crate::ledger::Ledger;
 use crate::notify;
 use crate::spawn::{Outcome, SpawnPrompt};
+use crate::survey::{Finding, Survey};
 use crate::terminal::Tui;
 use crate::ui;
 
-/// Render/poll cadence. 20 Hz reads as smooth for terminal output while leaving
-/// the machine to the agents, who need it more than the cockpit does.
-const TICK: Duration = Duration::from_millis(50);
+/// The shortest gap between two frames. A flood of agent output is drawn at
+/// this rate however fast it arrives.
+const MIN_FRAME: Duration = Duration::from_millis(33);
+
+/// How long to sleep when nothing is happening. Only the terminal size is
+/// polled, and this is how stale it may get.
+const IDLE: Duration = Duration::from_millis(200);
+
+/// How long a lone ESC may be the start of a longer sequence.
+const ESCAPE_WAIT: Duration = Duration::from_millis(50);
+
+/// How often things that age on screen, such as uptimes, are redrawn, and how
+/// often `rules.toml` and the hook socket are looked at.
+const SECOND: Duration = Duration::from_secs(1);
+
+/// Anything that can wake the cockpit.
+enum Wake {
+    Stdin(Stdin),
+    /// Some vessel has new output. Sent once until it has been looked at.
+    Output,
+    Hook(HookEvent),
+    Survey(Finding),
+}
 
 /// How long without a keystroke before we assume you have walked away, and a
 /// desktop notification is worth sending.
@@ -27,9 +51,6 @@ const TICK: Duration = Duration::from_millis(50);
 /// Notifying while someone is watching the cockpit is just noise: the fleet
 /// pane already says the same thing, louder.
 const AWAY_AFTER: Duration = Duration::from_secs(30);
-
-/// How often to check whether `rules.toml` changed on disk.
-const RULES_POLL: Duration = Duration::from_secs(1);
 
 /// Detach from an attached vessel. Ctrl-] — the telnet escape.
 ///
@@ -43,7 +64,6 @@ pub enum Mode {
     Fleet,
     /// Choosing a directory and command for a new vessel.
     Spawn(Box<SpawnPrompt>),
-    /// Typing a message to send back to a blocked agent.
     /// The terminal belongs to one vessel; keystrokes pass straight through.
     Attached(VesselId),
 }
@@ -51,7 +71,11 @@ pub enum Mode {
 pub struct App {
     fleet: Fleet,
     mode: Mode,
-    input: InputReader,
+    wakes: Receiver<Wake>,
+    waker: Sender<Wake>,
+    /// Whether an [`Wake::Output`] is already on its way.
+    output_pending: Arc<AtomicBool>,
+    survey: Option<Survey>,
     decoder: KeyDecoder,
     should_quit: bool,
     status: Option<String>,
@@ -67,13 +91,13 @@ pub struct App {
     hooks: Option<HookServer>,
     ledger: Option<Ledger>,
     rules: crate::risk::Rules,
-    rules_checked: Instant,
     last_interaction: Instant,
     started: Instant,
 }
 
 impl App {
     pub fn new(terminal_size: (u16, u16)) -> Self {
+        let (waker, wakes) = mpsc::channel();
         let roots = std::env::var_os("HOME")
             .map(|home| vec![PathBuf::from(home).join("Projects")])
             .unwrap_or_default();
@@ -83,15 +107,29 @@ impl App {
         // Hooks are what turn guessed states into observed ones. If the
         // endpoint cannot be bound the cockpit still runs — it just goes back
         // to inferring, and says so by rendering everything dim.
-        let hooks = HookServer::bind().ok();
+        let hooks = bind_hooks(&waker);
         if let (Some(server), Some(binary)) = (&hooks, hook_binary()) {
             fleet.set_hook_endpoint(binary, server.socket_path().to_path_buf());
         }
 
+        let output_pending = Arc::new(AtomicBool::new(false));
+        let (pending, tx) = (Arc::clone(&output_pending), waker.clone());
+        fleet.on_output(move || {
+            if !pending.swap(true, Ordering::AcqRel) {
+                let _ = tx.send(Wake::Output);
+            }
+        });
+
+        let tx = waker.clone();
+        let survey = Survey::spawn(move |finding| drop(tx.send(Wake::Survey(finding)))).ok();
+
         Self {
             fleet,
             mode: Mode::Fleet,
-            input: InputReader::spawn(),
+            wakes,
+            waker,
+            output_pending,
+            survey,
             decoder: KeyDecoder::new(),
             should_quit: false,
             status: None,
@@ -101,7 +139,6 @@ impl App {
             hooks,
             ledger: Ledger::open(),
             rules: crate::risk::Rules::load(),
-            rules_checked: Instant::now(),
             last_interaction: Instant::now(),
             started: Instant::now(),
         }
@@ -127,13 +164,8 @@ impl App {
         &self.rules
     }
 
-    /// Pick up an edit to `rules.toml` without a restart, at most once a
-    /// second so this costs one `stat` rather than one per frame.
+    /// Pick up an edit to `rules.toml` without a restart.
     fn reload_rules(&mut self) {
-        if self.rules_checked.elapsed() < RULES_POLL {
-            return;
-        }
-        self.rules_checked = Instant::now();
         if !self.rules.reload_if_changed() {
             return;
         }
@@ -151,105 +183,145 @@ impl App {
         });
     }
 
-    /// Whether globally installed hooks reach this cockpit. `false` means
-    /// another cockpit owns them and this one only sees what it spawned.
+    /// Whether hooks reach this cockpit. `false` means a newer one took over.
     pub fn owns_hooks(&self) -> bool {
         self.hooks.as_ref().is_none_or(HookServer::owns_well_known)
     }
 
     pub fn run(mut self, terminal: &mut Tui) -> io::Result<()> {
-        let mut last_tick = Instant::now();
+        let tx = self.waker.clone();
+        read_stdin(move |s| drop(tx.send(Wake::Stdin(s))))?;
+
+        let mut last_frame: Option<Instant> = None;
+        let mut last_second = Instant::now();
+        let mut dirty = true;
 
         while !self.should_quit {
-            let bytes = self.input.drain();
-
-            // Nobody can reach us any more — the terminal is gone. Exiting
-            // stops the vessels too, which is the right outcome: they were
-            // only ever reachable through this process.
-            if self.input.is_closed() {
-                break;
-            }
-
-            match &self.mode {
-                Mode::Attached(id) => {
-                    let id = id.clone();
-                    self.pump_attached(&id, &bytes)?;
-                }
-                _ => {
-                    for event in self.decoder.feed(&bytes) {
-                        self.on_key(&event.key);
+            let wait = if dirty {
+                last_frame.map_or(Duration::ZERO, |t| MIN_FRAME.saturating_sub(t.elapsed()))
+            } else if self.decoder.is_pending() {
+                ESCAPE_WAIT
+            } else {
+                IDLE
+            };
+            match self.wakes.recv_timeout(wait) {
+                Ok(wake) => {
+                    dirty |= self.on_wake(wake)?;
+                    // Take what else has arrived, so a burst costs one frame.
+                    while let Ok(wake) = self.wakes.try_recv() {
+                        dirty |= self.on_wake(wake)?;
                     }
+                }
+                Err(RecvTimeoutError::Timeout) => {
                     // A lone ESC is only distinguishable from the start of an
                     // escape sequence by the input going quiet.
-                    if bytes.is_empty()
-                        && self.decoder.is_pending()
-                        && let Some(event) = self.decoder.flush_pending_escape()
-                    {
+                    if !dirty && let Some(event) = self.decoder.flush_pending_escape() {
                         self.on_key(&event.key);
+                        dirty = true;
                     }
                 }
+                // Unreachable while `self.waker` lives, but never spin on it.
+                Err(RecvTimeoutError::Disconnected) => break,
             }
 
-            self.poll_resize(terminal)?;
-            self.reload_rules();
-            self.pump_hooks();
-            self.fleet.tick();
-
-            if matches!(self.mode, Mode::Attached(_)) {
-                self.render_attached()?;
-            } else {
-                // While attached, the vessel wrote all over the screen without
-                // the renderer's knowledge. Drawing a diff against that stale
-                // belief would leave the agent's output behind the cockpit, so
-                // discard it and repaint in full.
-                if self.needs_full_redraw {
-                    force_repaint(terminal)?;
-                    self.needs_full_redraw = false;
-                }
-                terminal.draw(|frame| ui::draw(frame, &self))?;
+            dirty |= self.poll_resize(terminal)?;
+            dirty |= self.fleet.tick();
+            if last_second.elapsed() >= SECOND {
+                last_second = Instant::now();
+                self.reload_rules();
+                self.reclaim_hooks();
+                dirty = true;
             }
 
-            let elapsed = last_tick.elapsed();
-            if elapsed < TICK {
-                std::thread::sleep(TICK - elapsed);
+            if dirty && last_frame.is_none_or(|t| t.elapsed() >= MIN_FRAME) {
+                self.draw(terminal)?;
+                last_frame = Some(Instant::now());
+                dirty = false;
             }
-            last_tick = Instant::now();
         }
         Ok(())
     }
 
-    /// Apply hook events and answer every one of them.
-    ///
-    /// **Every request is answered immediately with "allow".** Armada does not
-    /// arbitrate permissions: the agent's own prompt already does that, in the
-    /// window you are looking at. See `gate.rs` for why the gate was withdrawn.
-    fn pump_hooks(&mut self) {
-        let Some(server) = &self.hooks else { return };
-        let requests = server.drain();
+    fn draw(&mut self, terminal: &mut Tui) -> io::Result<()> {
+        if matches!(self.mode, Mode::Attached(_)) {
+            return self.render_attached();
+        }
+        // While attached, the vessel wrote all over the screen without the
+        // renderer's knowledge. Drawing a diff against that stale belief would
+        // leave the agent's output behind the cockpit, so discard it and
+        // repaint in full.
+        if self.needs_full_redraw {
+            force_repaint(terminal)?;
+            self.needs_full_redraw = false;
+        }
+        terminal.draw(|frame| ui::draw(frame, self))?;
+        Ok(())
+    }
 
-        for request in requests {
-            let event = request.event.clone();
-            // Answer first, unconditionally. Nothing below this line can stall
-            // an agent, whatever else it decides to do.
-            request.allow();
-
-            let known = self.fleet.apply_hook(&event);
-
-            // Noticing does not depend on recognising the session. Discovery
-            // runs on an interval, so a session can report a risky command
-            // before any row exists for it — and with nothing being blocked,
-            // the ledger is the only place that command is recorded at all.
-            // Dropping it would put a hole in the one artefact left.
-            let label = known
-                .clone()
-                .unwrap_or_else(|| format!("session {}", short_session(event.session_id())));
-            self.notice_risk(&event, &label);
-
-            // Notifications do depend on it: interrupting you about a session
-            // the cockpit cannot name or show you is not actionable.
-            if known.is_some() {
-                self.maybe_notify(&event);
+    /// Handle one wake-up. Returns whether the screen may have changed.
+    fn on_wake(&mut self, wake: Wake) -> io::Result<bool> {
+        match wake {
+            Wake::Stdin(Stdin::Bytes(bytes)) => {
+                // Typing into an attached agent is being here just as much as
+                // moving around the fleet is.
+                self.last_interaction = Instant::now();
+                self.on_input(&bytes)?;
             }
+            // Nobody can reach us any more. Exiting stops the vessels too,
+            // which is right: they were only reachable through this process.
+            Wake::Stdin(Stdin::Closed) => self.should_quit = true,
+            // Cleared before the output is read, so none can go unannounced.
+            // `Fleet::tick` decides whether it changed anything.
+            Wake::Output => {
+                self.output_pending.store(false, Ordering::Release);
+                return Ok(false);
+            }
+            Wake::Hook(event) => self.on_hook(&event),
+            Wake::Survey(Finding::Sessions(found)) => self.fleet.set_discovered(found),
+            Wake::Survey(Finding::Activity {
+                session_id,
+                activity,
+            }) => self.fleet.set_activity(session_id, activity),
+        }
+        Ok(true)
+    }
+
+    fn on_input(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if let Mode::Attached(id) = &self.mode {
+            let id = id.clone();
+            return self.pump_attached(&id, bytes);
+        }
+        for event in self.decoder.feed(bytes) {
+            self.on_key(&event.key);
+        }
+        Ok(())
+    }
+
+    /// Take the hook socket back once the cockpit that took it has exited.
+    fn reclaim_hooks(&mut self) {
+        if self.hooks.as_ref().is_some_and(HookServer::is_vacant)
+            && let Some(server) = bind_hooks(&self.waker)
+        {
+            self.hooks = Some(server);
+            self.status = Some("the other cockpit closed; hooks report here again".into());
+        }
+    }
+
+    fn on_hook(&mut self, event: &HookEvent) {
+        let known = self.fleet.apply_hook(event);
+
+        // Noticing does not depend on recognising the session: one can report a
+        // risky command before discovery has found it, and the ledger is the
+        // only place that command is recorded at all.
+        let label = known
+            .clone()
+            .unwrap_or_else(|| format!("session {}", short_session(event.session_id())));
+        self.notice_risk(event, &label);
+
+        // Notifications do depend on it: interrupting you about a session the
+        // cockpit cannot name or show you is not actionable.
+        if known.is_some() {
+            self.maybe_notify(event);
         }
     }
 
@@ -420,7 +492,10 @@ impl App {
                     match self.fleet.spawn(&cwd, &command) {
                         Ok(id) => {
                             self.status = Some(format!("started {command} in {}", cwd.display()));
-                            let _ = id;
+                            let started = self.fleet.get(&id).and_then(|s| s.session_id.as_deref());
+                            if let (Some(survey), Some(id)) = (&self.survey, started) {
+                                survey.watch(id);
+                            }
                         }
                         Err(e) => self.status = Some(format!("spawn failed: {e}")),
                     }
@@ -433,7 +508,6 @@ impl App {
 
     fn on_fleet_key(&mut self, key: &Key) {
         self.status = None;
-        self.last_interaction = Instant::now();
 
         match key {
             Key::Char('q') | Key::Ctrl('c') => self.should_quit = true,
@@ -497,12 +571,14 @@ impl App {
     /// Notice a terminal resize by polling, rather than installing a signal
     /// handler. One `ioctl` per tick is cheaper than the machinery, and the
     /// cockpit already has a tick.
-    fn poll_resize(&mut self, terminal: &mut Tui) -> io::Result<()> {
+    ///
+    /// Returns whether the size changed.
+    fn poll_resize(&mut self, terminal: &mut Tui) -> io::Result<bool> {
         let Ok(size) = crossterm::terminal::size() else {
-            return Ok(());
+            return Ok(false);
         };
         if size == self.terminal_size || size.0 == 0 || size.1 == 0 {
-            return Ok(());
+            return Ok(false);
         }
         self.terminal_size = size;
 
@@ -521,8 +597,14 @@ impl App {
                 force_repaint(terminal)?;
             }
         }
-        Ok(())
+        Ok(true)
     }
+}
+
+fn bind_hooks(waker: &Sender<Wake>) -> Option<HookServer> {
+    let tx = waker.clone();
+    let dir = crate::hooks::socket_dir().ok()?;
+    HookServer::bind(&dir, move |event| drop(tx.send(Wake::Hook(event)))).ok()
 }
 
 /// Armada's own tmux pane, if it is running inside tmux.

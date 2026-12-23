@@ -1,16 +1,13 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// How long a connection handler waits for the cockpit to answer before giving
-/// up and letting the agent proceed.
-///
-/// Shorter than the hook binary's own timeout, so the cockpit is the side that
-/// yields first and the hook always gets *some* answer.
-const REPLY_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long a connected hook may take to say something.
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A hook event from a supervised session.
 ///
@@ -19,7 +16,7 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(180);
 /// attribute themselves without any extra plumbing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookEvent {
-    /// About to run a tool. The only event that can be blocked.
+    /// About to run a tool.
     PreToolUse {
         session_id: String,
         tool_name: String,
@@ -109,143 +106,110 @@ fn summarise_tool_input(input: Option<&serde_json::Value>) -> Option<String> {
     None
 }
 
-/// A hook event awaiting an answer.
+/// Listens for hook events from every agent session on the machine.
 ///
-/// Every request **must** be answered, or the hook waits out its timeout and the
-/// agent stalls for that long. Dropping one answers it with "allow", so a
-/// forgotten branch fails open rather than freezing an agent.
-pub struct HookRequest {
-    pub event: HookEvent,
-    reply: Option<Sender<String>>,
-}
-
-impl HookRequest {
-    /// Let the agent proceed with nothing to say.
-    ///
-    /// **The only way to answer.** There was a `respond(json)` alongside this
-    /// that could return a `permissionDecision: deny` document, and it was how
-    /// gates blocked a tool call. With gates withdrawn on 2026-09-14 it had no
-    /// callers, and deleting it makes "Armada cannot deny a tool call" a
-    /// property of the type rather than a convention someone could quietly
-    /// reverse. Approval belongs to the agent's own prompt.
-    pub fn allow(mut self) {
-        if let Some(tx) = self.reply.take() {
-            let _ = tx.send(String::new());
-        }
-    }
-}
-
-impl Drop for HookRequest {
-    fn drop(&mut self) {
-        if let Some(tx) = self.reply.take() {
-            let _ = tx.send(String::new());
-        }
-    }
-}
-
-/// Listens for hook events from supervised sessions.
+/// **It never answers.** An agent waits only until its connection closes, and
+/// the connection closes as soon as the event has been read — before the
+/// cockpit has seen it. So a busy or wedged cockpit cannot delay an agent, and
+/// there is no code path that could deny a tool call. Approval belongs to the
+/// agent's own prompt (ADR 005).
 ///
-/// The socket lives at `/tmp/armada-<uid>/<pid>.sock`. Short by necessity:
-/// macOS caps a Unix socket path at 104 bytes, and the per-user temp directory
-/// alone can be most of that.
+/// # One socket, newest cockpit wins
+///
+/// Hooks are installed with one well-known path, so exactly one cockpit can
+/// receive them. That has to be the one somebody just opened: a window
+/// forgotten on another tty once held the path for three days while the cockpit
+/// in use was blind. Binding therefore *replaces* the path. The cockpit that
+/// lost it notices through [`owns_well_known`](Self::owns_well_known).
+///
+/// The directory is short by necessity: macOS caps a Unix socket path at 104
+/// bytes, and the per-user temp directory alone can be most of that.
 pub struct HookServer {
     path: PathBuf,
-    /// False when another cockpit already owned the well-known socket, so a
-    /// globally installed hook is reporting to that one and not to us.
-    well_known: bool,
-    rx: Receiver<HookRequest>,
+    /// Device and inode of the socket we bound, which survive the rename and so
+    /// tell our socket from a successor's at the same path.
+    identity: (u64, u64),
 }
 
 impl HookServer {
-    pub fn bind() -> std::io::Result<Self> {
-        let dir = socket_dir()?;
-        std::fs::create_dir_all(&dir)?;
-        // Only this user may reach the socket: anyone who can connect can
-        // answer a gate.
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    /// Listen on the well-known path in `dir`, calling `deliver` per event from
+    /// a connection thread.
+    pub fn bind(
+        dir: &Path,
+        deliver: impl Fn(HookEvent) + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        // Events carry commands and messages, so only this user may connect or
+        // replace the socket.
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
 
-        let path = choose_socket_path(&dir);
-        let well_known = path == well_known_socket(&dir);
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        // Bind aside and rename into place: the path never disappears, so an
+        // agent reporting mid-takeover reaches one cockpit or the other.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let staging = dir.join(format!("{}-{n}.new", std::process::id()));
+        let _ = std::fs::remove_file(&staging);
+        let listener = UnixListener::bind(&staging)?;
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600))?;
+        let identity = identity(&staging)
+            .ok_or_else(|| std::io::Error::other("the hook socket vanished while binding"))?;
 
-        let (tx, rx) = mpsc::channel();
+        let path = well_known_socket(dir);
+        if let Err(e) = std::fs::rename(&staging, &path) {
+            let _ = std::fs::remove_file(&staging);
+            return Err(e);
+        }
+
+        let deliver = Arc::new(deliver);
         std::thread::Builder::new()
             .name("armada:hooks".into())
-            .spawn(move || accept_loop(listener, tx))?;
+            .spawn(move || accept_loop(listener, deliver))?;
 
-        Ok(Self {
-            path,
-            well_known,
-            rx,
-        })
+        Ok(Self { path, identity })
     }
 
     pub fn socket_path(&self) -> &Path {
         &self.path
     }
 
-    /// Whether a globally installed hook will reach this cockpit.
-    ///
-    /// `armada hooks install` writes one well-known path into the user's
-    /// settings, so exactly one cockpit can receive those events. A second one
-    /// still sees sessions it spawns itself — which is why this is a warning
-    /// on the header rather than a refusal to start — but it is blind to every
-    /// other session on the machine, and saying nothing about that cost two
-    /// days of mysteriously failing `git push`es to diagnose.
+    /// Whether hooks still reach this cockpit, rather than a newer one.
     pub fn owns_well_known(&self) -> bool {
-        self.well_known
+        identity(&self.path) == Some(self.identity)
     }
 
-    /// Every request received since the last call. Never blocks.
-    pub fn drain(&self) -> Vec<HookRequest> {
-        let mut out = Vec::new();
-        while let Ok(request) = self.rx.try_recv() {
-            out.push(request);
-        }
-        out
+    /// Whether the path is free, i.e. the cockpit that took it has exited.
+    pub fn is_vacant(&self) -> bool {
+        identity(&self.path).is_none()
     }
 }
 
 impl Drop for HookServer {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-/// The socket a globally installed hook expects to find.
-///
-/// A hook installed into the user's settings runs for **every** Claude session,
-/// including ones Armada never started, so it cannot be told a per-cockpit
-/// path at spawn time the way an injected hook can. A well-known name is what
-/// makes a global install possible at all.
-pub fn well_known_socket(dir: &Path) -> PathBuf {
-    dir.join("cockpit.sock")
-}
-
-/// Prefer the well-known path; fall back to a per-process one if another
-/// cockpit already holds it.
-///
-/// A socket file left behind by a crashed cockpit is indistinguishable from a
-/// live one by existence alone, so liveness is decided by trying to connect:
-/// refused means stale, and stale files are removed rather than worked around.
-fn choose_socket_path(dir: &Path) -> PathBuf {
-    let preferred = well_known_socket(dir);
-    if !preferred.exists() {
-        return preferred;
-    }
-    match UnixStream::connect(&preferred) {
-        // Somebody is listening: another cockpit owns the well-known name.
-        Ok(_) => dir.join(format!("{}.sock", std::process::id())),
-        Err(_) => {
-            let _ = std::fs::remove_file(&preferred);
-            preferred
+        // Only ever our own: removing a successor's socket would blind it.
+        if self.owns_well_known() {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }
 
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|m| (m.dev(), m.ino()))
+}
+
+/// The socket a globally installed hook expects to find.
+pub fn well_known_socket(dir: &Path) -> PathBuf {
+    dir.join("cockpit.sock")
+}
+
+/// Overrides where the socket lives, so tests never touch a real cockpit's.
+pub const SOCKET_DIR_ENV: &str = "ARMADA_SOCKET_DIR";
+
 pub fn socket_dir() -> std::io::Result<PathBuf> {
+    if let Some(dir) = std::env::var_os(SOCKET_DIR_ENV).filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
     // The uid comes from the home directory's owner rather than a libc call, so
     // this stays in safe std.
     let uid = std::env::var_os("HOME")
@@ -255,57 +219,30 @@ pub fn socket_dir() -> std::io::Result<PathBuf> {
     Ok(PathBuf::from(format!("/tmp/armada-{uid}")))
 }
 
-fn accept_loop(listener: UnixListener, tx: Sender<HookRequest>) {
+type Deliver = dyn Fn(HookEvent) + Send + Sync;
+
+fn accept_loop(listener: UnixListener, deliver: Arc<Deliver>) {
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        let tx = tx.clone();
-        // A connection per thread, because a gate holds its connection open
-        // until a human answers. Handling them inline would mean one pending
-        // gate blocked every other agent's events.
-        if std::thread::Builder::new()
+        let deliver = Arc::clone(&deliver);
+        // A thread each, so one agent writing slowly cannot hold up the rest.
+        // If none can be started the stream drops, which lets the agent go on.
+        let _ = std::thread::Builder::new()
             .name("armada:hook-conn".into())
-            .spawn(move || handle(stream, tx))
-            .is_err()
-        {
-            // Out of threads: let the agent through rather than stall it.
-            continue;
-        }
+            .spawn(move || {
+                if let Some(event) = read_event(&stream) {
+                    deliver(event);
+                }
+            });
     }
 }
 
-fn handle(stream: UnixStream, tx: Sender<HookRequest>) {
-    let Ok(read_half) = stream.try_clone() else {
-        return;
-    };
-    let mut reader = BufReader::new(read_half);
+fn read_event(stream: &UnixStream) -> Option<HookEvent> {
+    // A peer that connects and says nothing must not hold a thread for ever.
+    stream.set_read_timeout(Some(READ_TIMEOUT)).ok()?;
     let mut line = String::new();
-    if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
-        return;
-    }
-
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
-        return;
-    };
-    let Some(event) = HookEvent::parse(&value) else {
-        return;
-    };
-
-    let (reply_tx, reply_rx) = mpsc::channel();
-    if tx
-        .send(HookRequest {
-            event,
-            reply: Some(reply_tx),
-        })
-        .is_err()
-    {
-        return; // cockpit is gone; closing the socket lets the agent proceed
-    }
-
-    // Whatever happens, the connection closes and the hook stops waiting.
-    let answer = reply_rx.recv_timeout(REPLY_TIMEOUT).unwrap_or_default();
-    let mut stream = stream;
-    let _ = stream.write_all(answer.as_bytes());
-    let _ = stream.flush();
+    BufReader::new(stream).read_line(&mut line).ok()?;
+    HookEvent::parse(&serde_json::from_str(line.trim()).ok()?)
 }
 
 /// The hook configuration Armada injects into a supervised session.
@@ -316,7 +253,7 @@ fn handle(stream: UnixStream, tx: Sender<HookRequest>) {
 ///
 /// | event | what it buys |
 /// |---|---|
-/// | `PreToolUse` | what the agent is running *right now*; the only blockable event |
+/// | `PreToolUse` | what the agent is running *right now* |
 /// | `PostToolUse` | the tool finished |
 /// | `Stop` | the agent is **waiting for you**, with what it last said |
 /// | `Notification` | the agent is asking for something |
@@ -456,18 +393,86 @@ mod tests {
         }
     }
 
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(tag: &str) -> Self {
+            // Not `temp_dir`: on macOS that alone can exceed a socket path.
+            Self(PathBuf::from(format!(
+                "/tmp/armada-test-{tag}-{}",
+                std::process::id()
+            )))
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// What the shim does: send one line, then wait for the close.
+    fn report(dir: &Path, session: &str) {
+        use std::io::{Read, Write};
+        let mut stream = UnixStream::connect(well_known_socket(dir)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        writeln!(
+            stream,
+            r#"{{"session_id":"{session}","hook_event_name":"Stop"}}"#
+        )
+        .unwrap();
+        let mut reply = String::new();
+        stream
+            .read_to_string(&mut reply)
+            .expect("closed, not timed out");
+        assert_eq!(reply, "", "the cockpit must never answer a hook");
+    }
+
     #[test]
-    fn a_dropped_request_answers_allow() {
-        // A forgotten branch must not leave an agent waiting out the timeout.
-        let (tx, rx) = mpsc::channel();
-        let request = HookRequest {
-            event: HookEvent::Other {
-                session_id: "abc".into(),
-                name: "X".into(),
-            },
-            reply: Some(tx),
-        };
-        drop(request);
-        assert_eq!(rx.recv().expect("an answer"), "");
+    fn an_agent_is_released_even_if_the_cockpit_never_looks() {
+        let dir = Dir::new("frozen");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _server = HookServer::bind(&dir.0, move |e| drop(tx.send(e))).unwrap();
+
+        // Nothing reads `rx` until every report has already returned.
+        for i in 0..5 {
+            report(&dir.0, &format!("s{i}"));
+        }
+        assert_eq!(rx.try_iter().count(), 5);
+    }
+
+    #[test]
+    fn the_newest_cockpit_receives_the_hooks() {
+        let dir = Dir::new("takeover");
+        let (old_tx, old_rx) = std::sync::mpsc::channel();
+        let (new_tx, new_rx) = std::sync::mpsc::channel();
+
+        let old = HookServer::bind(&dir.0, move |e| drop(old_tx.send(e))).unwrap();
+        assert!(old.owns_well_known());
+        let new = HookServer::bind(&dir.0, move |e| drop(new_tx.send(e))).unwrap();
+        assert!(!old.owns_well_known(), "the older one must notice");
+        assert!(new.owns_well_known());
+
+        report(&dir.0, "a");
+        assert_eq!(new_rx.try_iter().count(), 1);
+        assert_eq!(old_rx.try_iter().count(), 0);
+
+        // The older one closing must not take the newer one's socket with it.
+        drop(old);
+        assert!(new.owns_well_known());
+        report(&dir.0, "b");
+        assert_eq!(new_rx.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn an_older_cockpit_can_tell_when_the_path_is_free_again() {
+        let dir = Dir::new("vacant");
+        let old = HookServer::bind(&dir.0, |_| {}).unwrap();
+        let new = HookServer::bind(&dir.0, |_| {}).unwrap();
+        assert!(!old.is_vacant());
+        drop(new);
+        assert!(old.is_vacant());
     }
 }

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -9,8 +10,10 @@ use super::activity::{ToolKind, Usage};
 pub enum TranscriptEvent {
     /// The agent invoked a tool.
     ToolUse { name: String, kind: ToolKind },
-    /// Token accounting for one assistant turn.
+    /// Token accounting for one assistant reply, reported once.
     Usage(Usage),
+    /// Further tokens on a reply already counted: not a new turn.
+    UsageMore(Usage),
 }
 
 /// Tails a Claude Code session transcript.
@@ -37,6 +40,12 @@ pub struct TranscriptReader {
     projects_dir: PathBuf,
     path: Option<PathBuf>,
     offset: u64,
+    /// Usage already counted, by message id.
+    ///
+    /// One reply is written as one record *per content block*, and every one of
+    /// them repeats the whole reply's usage. Summing records rather than
+    /// replies overstated real sessions 2.55 times.
+    counted: HashMap<String, Usage>,
 }
 
 impl TranscriptReader {
@@ -55,6 +64,7 @@ impl TranscriptReader {
             projects_dir: projects_dir.into(),
             path: None,
             offset: 0,
+            counted: HashMap::new(),
         }
     }
 
@@ -96,6 +106,7 @@ impl TranscriptReader {
         // it (a session reset, a manual edit) and our offset is meaningless.
         if len < self.offset {
             self.offset = 0;
+            self.counted.clear();
         }
         if len == self.offset {
             return Vec::new();
@@ -122,7 +133,7 @@ impl TranscriptReader {
                 continue;
             }
             let line = String::from_utf8_lossy(&buf[consumed..i]);
-            parse_line(line.trim_end_matches('\r'), &mut events);
+            parse_line(line.trim_end_matches('\r'), &mut self.counted, &mut events);
             consumed = i + 1;
         }
 
@@ -159,7 +170,7 @@ pub fn default_projects_dir() -> PathBuf {
 // user messages, and new record types appear over time. We therefore navigate
 // the JSON directly and skip anything that does not match, rather than
 // modelling it with structs that would fail a whole record over one new field.
-fn parse_line(line: &str, out: &mut Vec<TranscriptEvent>) {
+fn parse_line(line: &str, counted: &mut HashMap<String, Usage>, out: &mut Vec<TranscriptEvent>) {
     if line.is_empty() {
         return;
     }
@@ -193,11 +204,26 @@ fn parse_line(line: &str, out: &mut Vec<TranscriptEvent>) {
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0)
         };
-        out.push(TranscriptEvent::Usage(Usage {
+        let usage = Usage {
             input_tokens: field("input_tokens"),
             output_tokens: field("output_tokens"),
             cache_read_input_tokens: field("cache_read_input_tokens"),
             cache_creation_input_tokens: field("cache_creation_input_tokens"),
-        }));
+        };
+        // Without an id there is nothing to match a repeat against, so the
+        // record has to be taken as a reply of its own.
+        let previous = message
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|id| counted.insert(id.to_string(), usage));
+        match previous {
+            None => out.push(TranscriptEvent::Usage(usage)),
+            Some(before) => {
+                let more = usage.beyond(&before);
+                if more != Usage::default() {
+                    out.push(TranscriptEvent::UsageMore(more));
+                }
+            }
+        }
     }
 }

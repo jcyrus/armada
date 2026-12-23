@@ -108,12 +108,11 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     if !app.owns_hooks() {
-        // Another cockpit holds the socket a global hook install reports to,
-        // so this one is blind to every session it did not spawn. Silence here
-        // is what made a forgotten window on another tty so hard to find.
+        // A newer cockpit holds the socket hooks report to, so this one is back
+        // to guessing. Silence here once took two days to diagnose.
         spans.push(Span::styled("  ·  ", INFERRED));
         spans.push(Span::styled(
-            "another cockpit owns hooks",
+            "a newer cockpit has the hooks — states here are guesses",
             Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
         ));
     }
@@ -280,9 +279,6 @@ fn fleet_row(session: &Session, selected: bool) -> Line<'static> {
 /// Rendered dim throughout, including when selected. These cannot be attached
 /// to or killed — Armada does not own their terminal — and looking as
 /// controllable as an owned vessel would invite exactly that mistake.
-///
-/// They *can* be gated, once `armada hooks install` has run: a gate travels
-/// over the hook socket and needs no terminal at all.
 fn external_row(session: &crate::fleet::Discovered, selected: bool) -> Line<'static> {
     let (marker, marker_style) = if session.needs_you() {
         (
@@ -317,33 +313,33 @@ fn external_row(session: &crate::fleet::Discovered, selected: bool) -> Line<'sta
 
 fn draw_activity(frame: &mut Frame, area: Rect, app: &App) {
     let block = pane("ACTIVITY", false);
-    let Some(session) = app.fleet().selected() else {
+    let fleet = app.fleet();
+    let Some(activity) = fleet.selected_activity() else {
+        // Saying the wrong one of these would be a quiet lie.
+        let claude = match (fleet.selected(), fleet.selected_external()) {
+            (Some(session), _) => session.session_id.is_some(),
+            (_, Some(external)) => external.agent == "claude",
+            _ => false,
+        };
+        let msg = if fleet.is_empty() {
+            "Tools, skills, MCP servers and token spend appear here."
+        } else if claude {
+            "Nothing in its transcript yet."
+        } else {
+            "Only Claude Code sessions report activity so far."
+        };
         frame.render_widget(
-            Paragraph::new(Span::styled(
-                "Tools, skills, MCP servers and token spend appear here.",
-                INFERRED,
-            ))
-            .block(block)
-            .wrap(Wrap { trim: true }),
+            Paragraph::new(Span::styled(msg, INFERRED))
+                .block(block)
+                .wrap(Wrap { trim: true }),
             area,
         );
         return;
     };
 
-    let activity = &session.activity;
     let mut lines = Vec::new();
-
     if activity.total_tool_calls() == 0 {
-        // Three genuinely different situations, and saying the wrong one is a
-        // quiet lie: a plain shell has no transcript at all; a Claude vessel
-        // that has not started writing one yet is not the same thing; and a
-        // live session with nothing to show yet is different again.
-        let msg = if session.session_id.is_some() {
-            "No tool calls yet."
-        } else {
-            "Not a Claude Code vessel — no tool activity to show."
-        };
-        lines.push(Line::from(Span::styled(msg, INFERRED)));
+        lines.push(Line::from(Span::styled("No tool calls yet.", INFERRED)));
     } else {
         for (name, count) in activity.top_tools(4) {
             lines.push(Line::from(vec![
@@ -369,25 +365,18 @@ fn draw_activity(frame: &mut Frame, area: Rect, app: &App) {
                 Span::styled(names.join(", "), Style::new().fg(Color::Blue)),
             ]));
         }
-        // Only the transcript carries token usage, and an interactive session
-        // writes none. Saying "0 tokens" would be a confident lie; saying
-        // nothing at all would look like the feature is broken.
-        lines.push(Line::from(vec![
-            Span::styled("tokens  ", INFERRED),
-            if session.has_transcript() {
-                Span::styled(
-                    format!(
-                        "{} in / {} out",
-                        compact(activity.usage.total_input()),
-                        compact(activity.usage.output_tokens)
-                    ),
-                    Style::new().fg(Color::Yellow),
-                )
-            } else {
-                Span::styled("not reported by interactive sessions", INFERRED)
-            },
-        ]));
     }
+    lines.push(Line::from(vec![
+        Span::styled("tokens  ", INFERRED),
+        Span::styled(
+            format!(
+                "{} in / {} out",
+                compact(activity.usage.total_input()),
+                compact(activity.usage.output_tokens)
+            ),
+            Style::new().fg(Color::Yellow),
+        ),
+    ]));
 
     frame.render_widget(
         Paragraph::new(lines).block(block).wrap(Wrap { trim: true }),

@@ -1,41 +1,41 @@
 # Armada
 
-A local-first supervisor for concurrent AI coding agents.
+One terminal for every AI coding agent running on your machine.
 
-Armada runs your agent sessions — *vessels* — as supervised PTY processes, streams what they
-are doing in real time, tracks the files they touch, and stops them at *gates*: the operations
-you want to approve yourself before they happen.
+Armada shows each agent session, what it is doing, and which ones are waiting on you. It can
+start sessions of its own, and it finds the ones you started elsewhere.
 
-> **Status: pre-alpha.** Milestone M0 is in progress. Nothing here is usable yet.
+> **Status: pre-alpha.** Usable day to day by its author, and changing quickly.
 
-## What it is
+## What it does
 
-- **`armadad`** — a low-overhead Rust daemon that owns the vessels, maintains a terminal
-  emulator per session, and brokers approval gates.
-- **`armada`** — a keyboard-first ratatui cockpit for local orchestration, live output, PTY
-  takeover, and in-terminal diff review.
-- **A companion PWA** — served by the daemon over Tailscale, for triaging and approving from
-  your phone while the agents keep working.
+- **Fleet:** Claude Code and Antigravity (`agy`) sessions anywhere on the machine, alongside the
+  ones Armada started, with a count of how many need you.
+- **Live preview and attach** for sessions Armada started.
+- **Activity:** tools, skills, MCP servers and token use, read from Claude Code's transcripts.
+- **Risk log:** commands such as a force-push or `rm -rf` are highlighted and recorded.
 
-## Gates, honestly
+Quitting Armada currently stops the sessions it started. It never affects sessions you started
+elsewhere.
 
-Gates are **cooperative**. They work through Claude Code's `PreToolUse` hooks and an MCP proxy,
-which is enough to genuinely block a destructive `bash` command, a `git push`, or a schema
-migration before it runs.
+## Armada cannot block anything
 
-They are **not a sandbox**. An adversarial or badly confused agent could route around them.
-Armada therefore declares a *fidelity* level per vessel and shows it in the UI — a vessel whose
-gates are merely advisory never looks like one where they are enforced. Presenting a guess as a
-guarantee is the one thing this project will not do.
+**It is not a guardrail.** Armada observes; it never approves, denies or delays a tool call. Your
+agent's own permission prompt does that job, in the window where you are already working. If you
+need enforcement, use your agent's permission settings or a sandbox.
 
-Real enforcement (`sandbox-exec`, Landlock + seccomp) is a later conversation.
+By design there is no code path that could answer a hook with a refusal, and a crashed or frozen
+cockpit does not hold up an agent.
 
 ## Supported agents
 
-| Agent | Fidelity |
-|---|---|
-| Claude Code | Enforcing — real gates via hooks, real tool telemetry |
-| Any other PTY process | Observe-only — live output, attach, kill, file diffs; no gates |
+| Agent | Found automatically | State | Activity and tokens |
+|---|---|---|---|
+| Claude Code | yes | yes, with hooks | yes |
+| Antigravity (`agy`) | yes | time of last request | not yet |
+| Anything else you start from Armada | – | guessed from its output | no |
+
+States Armada has guessed are drawn dimmer than those it was told.
 
 ## Building
 
@@ -46,7 +46,10 @@ cargo build --release
 cargo test --workspace
 ```
 
-Run a single vessel and mirror it to your terminal — the M0 development harness:
+Start the cockpit with `cargo run --release --bin armada`; press `?` inside it, or run
+`armada --help`, for the keys.
+
+To run a single program through the terminal layer alone, for development:
 
 ```bash
 cargo run -p armada-run -- vim      # or: top, claude, sh
@@ -56,15 +59,10 @@ It renders through the keyframe/delta codec rather than piping the PTY straight
 to stdout, so it doubles as an end-to-end check that the frame stream can drive
 a real terminal. `Ctrl-]` quits, terminating the vessel and its process group.
 
-## Seeing sessions Armada did not start
+## Hooks
 
-The cockpit discovers Claude Code and `agy` sessions running anywhere on the
-machine and lists them alongside its own vessels. That needs no configuration:
-both agents already publish enough to find them.
-
-Discovered sessions are **observe-only** — Armada cannot attach to a terminal it
-did not create, and does not pretend otherwise. To give them real states,
-activity and gates, install the hook:
+Finding sessions needs no setup. To learn the moment a Claude Code session starts a tool or stops
+to wait for you, install the hook:
 
 ```bash
 armada hooks install    # every Claude Code session reports to the cockpit
@@ -72,10 +70,23 @@ armada hooks status
 armada hooks remove     # undo
 ```
 
-This edits `~/.claude/settings.json`, which is why it is a command you run
-rather than something the cockpit arranges on first start. It **merges** with
-hooks you already have, backs the file up first, and removing it restores the
-file exactly. The hook no-ops when the cockpit is not running.
+This edits `~/.claude/settings.json`, so it is a command you run rather than something the cockpit
+does by itself. It merges with hooks you already have and backs the file up first. The hook does
+nothing when no cockpit is running.
+
+If you open a second cockpit, it takes over the hooks and the first one says so. The first gets
+them back when the second closes.
+
+## Risk log
+
+Commands matching a rule are appended to `~/.armada/gates.jsonl`, readable only by you. An entry
+means the command was about to run, not that anyone approved it. Values that look like credentials
+are removed first; that is best effort, so treat the file as private anyway.
+
+```bash
+armada rules            # which rules are loaded, and from where
+armada rules init       # write ~/.armada/rules.toml to edit; changes apply live
+```
 
 ## License
 

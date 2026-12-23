@@ -1,5 +1,8 @@
 use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
+
+use crate::redact::redact;
 
 /// An append-only record of every risky command seen.
 ///
@@ -28,13 +31,21 @@ impl Ledger {
         let home = std::env::var_os("HOME")?;
         let dir = PathBuf::from(home).join(".armada");
         std::fs::create_dir_all(&dir).ok()?;
-        Some(Self {
+        let ledger = Self {
             path: dir.join("gates.jsonl"),
-        })
+        };
+        ledger.restrict();
+        Some(ledger)
     }
 
     pub fn path(&self) -> &std::path::Path {
         &self.path
+    }
+
+    /// Tighten a file written before the log was private. Commands say a lot
+    /// about a person's machine even with the secrets taken out.
+    fn restrict(&self) {
+        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
     }
 
     pub fn record(&self, label: &str, tool: &str, command: &str, rule: &str) {
@@ -42,7 +53,7 @@ impl Ledger {
             "at": now_unix(),
             "project": label,
             "tool": tool,
-            "command": command,
+            "command": redact(command),
             "rule": rule,
         });
 
@@ -53,6 +64,7 @@ impl Ledger {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
+            .mode(0o600)
             .open(&self.path)?;
         writeln!(file, "{line}")
     }
@@ -109,6 +121,30 @@ mod tests {
         assert_eq!(v["project"], "armada");
         assert_eq!(v["command"], "git push --force");
         assert_eq!(v["rule"], "vcs-force-push");
+        let _ = std::fs::remove_file(ledger.path());
+    }
+
+    #[test]
+    fn secrets_are_not_written_and_the_file_is_private() {
+        let ledger = temp_ledger("secret");
+        std::fs::write(ledger.path(), "").unwrap();
+        std::fs::set_permissions(ledger.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        ledger.restrict();
+        ledger.record(
+            "db",
+            "Bash",
+            "PGPASSWORD=hunter2 psql -c 'drop table x'",
+            "sql",
+        );
+
+        let text = std::fs::read_to_string(ledger.path()).unwrap();
+        assert!(!text.contains("hunter2"), "{text}");
+        assert!(text.contains("drop table x"), "{text}");
+        let mode = std::fs::metadata(ledger.path())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
         let _ = std::fs::remove_file(ledger.path());
     }
 

@@ -22,6 +22,35 @@ const COLS: u16 = 100;
 const ROWS: u16 = 30;
 const DETACH: &[u8] = b"\x1d";
 
+/// A home and hook socket of its own.
+///
+/// Without this the cockpit under test would show the developer's real sessions
+/// and take over the hooks of the cockpit they are using.
+struct Sandbox(std::path::PathBuf);
+
+impl Sandbox {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::path::PathBuf::from(format!("/tmp/armada-it-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create a sandbox");
+        Self(dir)
+    }
+
+    fn cockpit(&self) -> VesselSpec {
+        VesselSpec::new(env!("CARGO_BIN_EXE_armada"))
+            .geometry(Geometry::new(COLS, ROWS))
+            .env("HOME", self.0.to_string_lossy())
+            .env("ARMADA_SOCKET_DIR", self.0.join("s").to_string_lossy())
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Wait for `needle` to appear on the cockpit's screen.
 fn wait_for(grid: &SharedGrid, needle: &str, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
@@ -35,13 +64,14 @@ fn wait_for(grid: &SharedGrid, needle: &str, timeout: Duration) -> bool {
 }
 
 fn settle() {
-    // The cockpit renders at 20 Hz; give it a few frames.
+    // Long enough for the cockpit to draw several frames.
     std::thread::sleep(Duration::from_millis(250));
 }
 
 #[test]
 fn detaching_from_an_alternate_screen_agent_restores_the_cockpit() {
-    let spec = VesselSpec::new(env!("CARGO_BIN_EXE_armada")).geometry(Geometry::new(COLS, ROWS));
+    let sandbox = Sandbox::new();
+    let spec = sandbox.cockpit();
     let (mut cockpit, grid) = Vessel::spawn_with_grid(spec).expect("spawn the cockpit");
 
     assert!(
@@ -119,7 +149,8 @@ fn detaching_from_an_alternate_screen_agent_restores_the_cockpit() {
 
 #[test]
 fn the_cockpit_starts_and_quits_cleanly() {
-    let spec = VesselSpec::new(env!("CARGO_BIN_EXE_armada")).geometry(Geometry::new(COLS, ROWS));
+    let sandbox = Sandbox::new();
+    let spec = sandbox.cockpit();
     let (mut cockpit, grid) = Vessel::spawn_with_grid(spec).expect("spawn the cockpit");
 
     assert!(
