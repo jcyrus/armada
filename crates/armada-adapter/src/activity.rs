@@ -1,6 +1,43 @@
 use std::collections::BTreeMap;
 
-use super::transcript::TranscriptEvent;
+use std::time::{Duration, SystemTime};
+
+/// One thing worth knowing that happened in a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TranscriptEvent {
+    /// The agent invoked a tool.
+    ToolUse { name: String, kind: ToolKind },
+    /// Token accounting for one reply, reported once.
+    Usage(Usage),
+    /// Further tokens on a reply already counted: not a new turn.
+    UsageMore(Usage),
+    /// The model that is answering.
+    Model(String),
+    /// How much of the model's context is in use, out of how much.
+    Context { used: u64, window: Option<u64> },
+    /// How much of the account's allowance is spent.
+    Limits(Vec<Limit>),
+    /// Whose turn it is.
+    Phase(Phase),
+}
+
+/// Whose turn it is, going by what the agent has written down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Working,
+    /// It finished answering.
+    Idle,
+    /// It was stopped. Worth telling apart because no hook reports it, so a
+    /// question asked just before would otherwise appear to stand for ever.
+    Interrupted,
+}
+
+/// Usage of the account an agent runs on, over a rolling window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limit {
+    pub window: Duration,
+    pub used_percent: u8,
+}
 
 /// What kind of thing a tool call was.
 ///
@@ -110,6 +147,15 @@ pub struct Activity {
     pub turns: u64,
     /// The most recent tool call, for the "what is it doing right now" line.
     pub last_tool: Option<String>,
+    pub model: Option<String>,
+    /// Tokens in the model's context, and how many fit if the agent says.
+    pub context: Option<(u64, Option<u64>)>,
+    pub limits: Vec<Limit>,
+    pub phase: Option<Phase>,
+    /// How many times it has been interrupted.
+    pub interruptions: u64,
+    /// When the last of this happened.
+    pub changed: Option<SystemTime>,
 }
 
 impl Activity {
@@ -133,12 +179,33 @@ impl Activity {
                 self.turns += 1;
             }
             TranscriptEvent::UsageMore(u) => self.usage += *u,
+            TranscriptEvent::Model(model) => self.model = Some(model.clone()),
+            TranscriptEvent::Context { used, window } => {
+                let known = self.context.and_then(|(_, window)| window);
+                self.context = Some((*used, window.or(known)));
+            }
+            TranscriptEvent::Limits(limits) => self.limits = limits.clone(),
+            TranscriptEvent::Phase(phase) => {
+                self.phase = Some(*phase);
+                self.interruptions += u64::from(*phase == Phase::Interrupted);
+            }
         }
     }
 
     pub fn apply_all(&mut self, events: &[TranscriptEvent]) {
         for event in events {
             self.apply(event);
+        }
+    }
+
+    /// What it seems to be doing, for agents that do not say.
+    pub fn progress(&self) -> Option<String> {
+        match self.phase? {
+            Phase::Working => Some("working".into()),
+            Phase::Idle | Phase::Interrupted => {
+                let idle = self.changed.and_then(|at| at.elapsed().ok())?;
+                Some(format!("idle {}", crate::short_duration(idle)))
+            }
         }
     }
 

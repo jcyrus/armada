@@ -7,9 +7,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 
 use crate::app::{App, Confirm, Mode};
-use crate::fleet::{FleetItem, Session, SessionState, short_duration};
+use crate::fleet::{FleetItem, Session, SessionState};
 use crate::locate::Place;
 use crate::spawn::{Field, SpawnPrompt};
+use armada_adapter::short_duration;
 
 /// Dim, for anything the cockpit inferred rather than observed.
 ///
@@ -93,7 +94,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         spans.push(Span::styled(format!("{discovered} discovered"), OBSERVED));
     } else {
         spans.push(Span::styled(
-            format!("{total} vessel{}", if total == 1 { "" } else { "s" }),
+            format!("{total} agent{}", if total == 1 { "" } else { "s" }),
             OBSERVED,
         ));
         spans.push(Span::styled("  ·  ", INFERRED));
@@ -348,18 +349,18 @@ fn draw_activity(frame: &mut Frame, area: Rect, app: &App) {
     let block = pane("ACTIVITY", false);
     let fleet = app.fleet();
     let Some(activity) = fleet.selected_activity() else {
-        // Saying the wrong one of these would be a quiet lie.
-        let claude = match (fleet.selected(), fleet.selected_external()) {
+        let known = match (fleet.selected(), fleet.selected_external()) {
             (Some(session), _) => session.session_id.is_some(),
-            (_, Some(external)) => external.agent == "claude",
+            (_, Some(external)) => external.session.is_some(),
             _ => false,
         };
+        // Saying the wrong one of these would be a quiet lie.
         let msg = if fleet.is_empty() {
             "Tools, skills, MCP servers and token spend appear here."
-        } else if claude {
+        } else if known {
             "Nothing in its transcript yet."
         } else {
-            "Only Claude Code sessions report activity so far."
+            "No conversation recognised here yet."
         };
         frame.render_widget(
             Paragraph::new(Span::styled(msg, INFERRED))
@@ -410,6 +411,47 @@ fn draw_activity(frame: &mut Frame, area: Rect, app: &App) {
             Style::new().fg(Color::Yellow),
         ),
     ]));
+    if let Some(model) = &activity.model {
+        let context = match activity.context {
+            Some((used, Some(window))) if window > 0 => {
+                format!("  {}% of context", (used * 100 / window).min(100))
+            }
+            Some((used, _)) => format!("  {} in context", compact(used)),
+            None => String::new(),
+        };
+        lines.push(Line::from(vec![
+            Span::styled("model   ", INFERRED),
+            Span::styled(model.clone(), OBSERVED),
+            Span::styled(context, INFERRED),
+        ]));
+    }
+    if !activity.limits.is_empty() {
+        let limits: Vec<_> = activity
+            .limits
+            .iter()
+            .map(|l| {
+                let hours = l.window.as_secs() / 3600;
+                let window = if hours < 48 {
+                    format!("{hours}h")
+                } else {
+                    format!("{}d", hours / 24)
+                };
+                format!("{window} {}%", l.used_percent)
+            })
+            .collect();
+        let tight = activity.limits.iter().any(|l| l.used_percent >= 90);
+        lines.push(Line::from(vec![
+            Span::styled("limits  ", INFERRED),
+            Span::styled(
+                format!("{} used", limits.join("  ")),
+                if tight {
+                    Style::new().fg(Color::Yellow)
+                } else {
+                    OBSERVED
+                },
+            ),
+        ]));
+    }
 
     frame.render_widget(
         Paragraph::new(lines).block(block).wrap(Wrap { trim: true }),
@@ -684,6 +726,24 @@ fn draw_spawn_modal(frame: &mut Frame, area: Rect, prompt: &SpawnPrompt) {
         ])),
         rows[1],
     );
+
+    let mut picker = vec![Span::styled("with ", INFERRED)];
+    for agent in prompt.agents() {
+        let chosen = prompt.agent() == Some(agent);
+        picker.push(Span::styled(
+            format!("{agent}  "),
+            if chosen {
+                Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+            } else {
+                INFERRED
+            },
+        ));
+    }
+    picker.push(Span::styled(
+        "← → agent · ^r continue its last session here",
+        INFERRED,
+    ));
+    frame.render_widget(Paragraph::new(Line::from(picker)), rows[2]);
 
     let visible = prompt.visible();
     let capacity = rows[3].height as usize;

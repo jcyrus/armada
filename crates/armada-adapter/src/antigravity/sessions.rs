@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::system;
+
 /// An `agy` conversation running right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgySession {
@@ -41,11 +43,8 @@ pub fn default_history_path() -> PathBuf {
     agy_root().join("history.jsonl")
 }
 
-fn agy_root() -> PathBuf {
-    match std::env::var_os("HOME") {
-        Some(home) => PathBuf::from(home).join(".gemini").join("antigravity-cli"),
-        None => PathBuf::from(".gemini/antigravity-cli"),
-    }
+pub fn agy_root() -> PathBuf {
+    crate::home().join(".gemini/antigravity-cli")
 }
 
 /// Finds running `agy` conversations, re-reading the history only when it has
@@ -64,7 +63,7 @@ impl Discoverer {
     }
 
     pub fn discover_in(&mut self, presence_dir: &Path, history: &Path) -> Vec<AgySession> {
-        let live = live_conversations(presence_dir);
+        let live = system::held_locks(presence_dir);
         if live.is_empty() {
             return Vec::new();
         }
@@ -80,8 +79,7 @@ impl Discoverer {
 }
 
 fn sessions(live: Vec<String>, meta: &HashMap<String, Meta>) -> Vec<AgySession> {
-    let mut out: Vec<AgySession> = live
-        .into_iter()
+    live.into_iter()
         .map(|id| {
             let (workspace, last_prompt, last_activity_ms) =
                 meta.get(&id).cloned().unwrap_or_default();
@@ -90,57 +88,6 @@ fn sessions(live: Vec<String>, meta: &HashMap<String, Meta>) -> Vec<AgySession> 
                 workspace,
                 last_prompt,
                 last_activity_ms,
-            }
-        })
-        .collect();
-
-    // Ordered by conversation id, which never changes for the life of a
-    // session. Sorting by last activity would be more useful to read once and
-    // wrong to live with: the key moves every time somebody types, so rows
-    // would swap places under the cursor of whoever is looking at them.
-    out.sort_by(|a, b| a.conversation_id.cmp(&b.conversation_id));
-    out
-}
-
-/// Conversations whose presence lock is held.
-///
-/// `agy` marks a conversation live by holding a lock on
-/// `presence/<id>.lock`, so a lock we cannot take is a session that is running.
-/// Verified against `lsof`: of 58 lock files, exactly the 2 held ones matched
-/// the two live `agy` processes.
-///
-/// Note the small cost of asking: testing a lock that *nobody* holds acquires
-/// it for the microseconds before the file is closed. If `agy` tried to open
-/// that same conversation in that window it could fail to take its own lock.
-/// The window is tiny and only touches conversations that are not running, but
-/// it is not nothing, which is why this is written down rather than assumed
-/// harmless.
-fn live_conversations(dir: &Path) -> Vec<String> {
-    use rustix::fs::{FlockOperation, flock};
-
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("lock") {
-                return None;
-            }
-            let id = path.file_stem()?.to_str()?.to_string();
-            let file = std::fs::File::open(&path).ok()?;
-
-            match flock(&file, FlockOperation::NonBlockingLockShared) {
-                // We took it, so nobody was holding it: not a live session.
-                // Release immediately rather than waiting for the drop.
-                Ok(()) => {
-                    let _ = flock(&file, FlockOperation::Unlock);
-                    None
-                }
-                // Refused: somebody holds it.
-                Err(_) => Some(id),
             }
         })
         .collect()

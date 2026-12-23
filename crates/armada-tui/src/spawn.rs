@@ -21,6 +21,31 @@ pub enum Outcome {
     },
 }
 
+/// How to start each agent, afresh or where its last session in the directory
+/// left off.
+const AGENTS: &[(&str, &str)] = &[
+    ("claude", "claude --continue"),
+    ("codex", "codex resume --last"),
+    ("agy", "agy --continue"),
+];
+
+/// The agents that can be started here, or the usual one if none are found, so
+/// that the prompt says something rather than nothing.
+pub fn installed_agents() -> Vec<&'static str> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    let found: Vec<&str> = AGENTS
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| dirs.iter().any(|dir| dir.join(name).is_file()))
+        .collect();
+    if found.is_empty() {
+        vec![AGENTS[0].0]
+    } else {
+        found
+    }
+}
+
 /// The "start a vessel" modal: pick a directory, confirm a command.
 ///
 /// Ad-hoc rather than a config file. Starting an agent is something you do in
@@ -32,36 +57,73 @@ pub struct SpawnPrompt {
     matches: Vec<usize>,
     selected: usize,
     command: String,
+    agents: Vec<&'static str>,
     field: Field,
 }
 
 impl SpawnPrompt {
-    pub fn new(candidates: Vec<PathBuf>, default_command: &str) -> Self {
+    pub fn new(candidates: Vec<PathBuf>, agents: Vec<&'static str>) -> Self {
         let mut prompt = Self {
             candidates,
             filter: String::new(),
             matches: Vec::new(),
             selected: 0,
-            command: default_command.to_string(),
+            command: agents.first().copied().unwrap_or_default().to_string(),
+            agents,
             field: Field::Directory,
         };
         prompt.refilter();
         prompt
     }
 
-    /// Directories worth offering: the current one, plus everything one and two
-    /// levels under `~/Projects`.
-    pub fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
-        let mut out = Vec::new();
+    /// Directories worth offering: where agents were lately started, then the
+    /// current one and everything one and two levels under `roots`.
+    pub fn discover(recent: &[PathBuf], roots: &[PathBuf]) -> Vec<PathBuf> {
+        let mut rest = Vec::new();
         if let Ok(cwd) = std::env::current_dir() {
-            out.push(cwd);
+            rest.push(cwd);
         }
         for root in roots {
-            collect_dirs(root, 2, &mut out);
+            collect_dirs(root, 2, &mut rest);
         }
-        out.sort();
-        out.dedup();
-        out
+        rest.sort();
+        rest.dedup();
+        rest.retain(|dir| !recent.contains(dir));
+        recent.iter().cloned().chain(rest).collect()
+    }
+
+    pub fn agents(&self) -> &[&'static str] {
+        &self.agents
+    }
+
+    /// The agent the command starts, if it is one of those offered.
+    pub fn agent(&self) -> Option<&'static str> {
+        let program = self.command.split_whitespace().next()?;
+        self.agents.iter().copied().find(|a| *a == program)
+    }
+
+    /// Whether the command picks up where the last session left off.
+    pub fn resumes(&self) -> bool {
+        AGENTS.iter().any(|(_, resume)| *resume == self.command)
+    }
+
+    fn choose_agent(&mut self, step: usize) {
+        let n = self.agents.len();
+        let next = match self.agent() {
+            Some(a) => {
+                let i = self.agents.iter().position(|x| *x == a).unwrap_or(0);
+                (i + step) % n
+            }
+            None => 0,
+        };
+        let resumes = self.resumes();
+        self.set_command(self.agents[next], resumes);
+    }
+
+    fn set_command(&mut self, agent: &str, resume: bool) {
+        if let Some((fresh, resumed)) = AGENTS.iter().find(|(name, _)| *name == agent) {
+            self.command = (if resume { resumed } else { fresh }).to_string();
+        }
     }
 
     pub fn filter(&self) -> &str {
@@ -122,6 +184,20 @@ impl SpawnPrompt {
             Key::Down => {
                 if self.selected + 1 < self.matches.len() {
                     self.selected += 1;
+                }
+                Outcome::Pending
+            }
+            Key::Right if !self.agents.is_empty() => {
+                self.choose_agent(1);
+                Outcome::Pending
+            }
+            Key::Left if !self.agents.is_empty() => {
+                self.choose_agent(self.agents.len() - 1);
+                Outcome::Pending
+            }
+            Key::Ctrl('r') => {
+                if let Some(agent) = self.agent() {
+                    self.set_command(agent, !self.resumes());
                 }
                 Outcome::Pending
             }
@@ -221,7 +297,7 @@ mod tests {
                 PathBuf::from("/Users/x/Projects/hipstaff.asia"),
                 PathBuf::from("/Users/x/Projects/giftmarket-vn"),
             ],
-            "claude",
+            vec!["claude", "codex", "agy"],
         )
     }
 
@@ -315,6 +391,30 @@ mod tests {
         assert_eq!(p.command(), "sh");
         // The filter is untouched while editing the command.
         assert_eq!(p.filter(), "");
+    }
+
+    #[test]
+    fn arrows_choose_the_agent_and_ctrl_r_continues_its_last_session() {
+        let mut p = prompt();
+        p.on_key(&Key::Right);
+        assert_eq!(p.command(), "codex");
+        p.on_key(&Key::Ctrl('r'));
+        assert_eq!(p.command(), "codex resume --last");
+        assert_eq!((p.agent(), p.resumes()), (Some("codex"), true));
+        p.on_key(&Key::Right);
+        assert_eq!(p.command(), "agy --continue");
+        p.on_key(&Key::Right);
+        p.on_key(&Key::Ctrl('r'));
+        assert_eq!(p.command(), "claude");
+        p.on_key(&Key::Left);
+        assert_eq!(p.command(), "agy");
+    }
+
+    #[test]
+    fn recent_directories_come_first_and_only_once() {
+        let here = std::env::current_dir().unwrap();
+        let found = SpawnPrompt::discover(&["/zzz".into(), here.clone()], &[]);
+        assert_eq!(found, [PathBuf::from("/zzz"), here]);
     }
 
     #[test]

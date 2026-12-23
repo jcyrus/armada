@@ -19,6 +19,7 @@ use crate::input::{Input, Key, KeyDecoder, Stdin, read_stdin};
 use crate::ledger::Ledger;
 use crate::locate::Place;
 use crate::notify;
+use crate::recent;
 use crate::spawn::{Outcome, SpawnPrompt};
 use crate::survey::{Finding, Survey};
 use crate::terminal::Tui;
@@ -423,7 +424,7 @@ impl App {
             Wake::Survey(Finding::Activity {
                 session_id,
                 activity,
-            }) => self.fleet.set_activity(session_id, activity),
+            }) => self.fleet.set_activity(session_id, *activity),
         }
         Ok(true)
     }
@@ -452,6 +453,10 @@ impl App {
     }
 
     fn type_into_selected(&mut self, event: &Input) {
+        // Moving around in a question is not yet answering it.
+        if matches!(event.key, Key::Enter | Key::Esc | Key::Char(_)) {
+            self.fleet.answered();
+        }
         if let Some(id) = self.fleet.selected_id() {
             // As it arrived. Re-encoding a decoded keystroke would lose exactly
             // what a full-screen agent cares about.
@@ -546,6 +551,15 @@ impl App {
                 "Armada — agent waiting",
                 last_message.clone().unwrap_or_default(),
             ),
+            HookEvent::Permission {
+                tool_name, summary, ..
+            } => (
+                "Armada — agent needs you",
+                format!(
+                    "{tool_name}: {}",
+                    summary.as_deref().unwrap_or("permission")
+                ),
+            ),
             HookEvent::Notification { message, .. } => (
                 "Armada — agent needs you",
                 message.clone().unwrap_or_default(),
@@ -629,6 +643,7 @@ impl App {
                     self.mode = Mode::Fleet;
                     match self.fleet.spawn(&cwd, &command) {
                         Ok(id) => {
+                            recent::remember(&cwd);
                             self.status = Some(format!("started {command} in {}", cwd.display()));
                             let started = self.fleet.get(&id).and_then(|s| s.session_id.as_deref());
                             if let (Some(survey), Some(id)) = (&self.survey, started) {
@@ -665,8 +680,9 @@ impl App {
                 }
             }
             Key::Char('n') => {
-                let candidates = SpawnPrompt::discover(&self.project_roots);
-                self.mode = Mode::Spawn(Box::new(SpawnPrompt::new(candidates, "claude")));
+                let candidates = SpawnPrompt::discover(&recent::read(), &self.project_roots);
+                let prompt = SpawnPrompt::new(candidates, crate::spawn::installed_agents());
+                self.mode = Mode::Spawn(Box::new(prompt));
             }
             Key::Char('j') | Key::Down => self.fleet.select_next(),
             Key::Char('k') | Key::Up => self.fleet.select_prev(),

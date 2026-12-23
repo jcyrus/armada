@@ -9,13 +9,13 @@ start sessions of its own, and it finds the ones you started elsewhere.
 
 ## What it does
 
-- **Fleet:** Claude Code and Antigravity (`agy`) sessions anywhere on the machine, alongside the
-  ones Armada started, with a count of how many need you.
+- **Fleet:** Claude Code, Codex and Antigravity (`agy`) sessions anywhere on the machine, alongside
+  the ones Armada started, with a count of how many need you.
 - **Live terminals:** see a session in full colour and type into it without leaving Armada, both
   for sessions it started and for ones already in your tmux.
-- **Activity:** tools, skills, MCP servers and token use, read from Claude Code's transcripts.
+- **Activity:** tools, skills, MCP servers, model and token use, read from each agent's own
+  transcripts, and how much of your Codex allowance is spent.
 - **Risk log:** commands such as a force-push or `rm -rf` are highlighted and recorded.
-
 - **Sessions outlive it.** Agents started from Armada keep running when it quits or crashes, and
   are there when you open it again.
 
@@ -42,11 +42,19 @@ cockpit does not hold up an agent.
 
 ## Supported agents
 
-| Agent | Found automatically | State | Activity and tokens |
-|---|---|---|---|
-| Claude Code | yes | yes, with hooks | yes |
-| Antigravity (`agy`) | yes | time of last request | not yet |
-| Anything else you start from Armada | – | guessed from its output | no |
+| Agent | Found automatically | Working or idle | Tells you when it is asking permission | Activity and tokens |
+|---|---|---|---|---|
+| Claude Code | yes | yes | with hooks | yes |
+| Codex | yes | yes | with hooks | yes, with usage limits |
+| Antigravity (`agy`) | yes | yes | no | yes |
+| Anything else you start from Armada | – | guessed from its output | no | no |
+
+- **agy** offers no safe way to watch for permission requests: a hook that merely observes counts as
+  permission. Armada leaves that hook alone, so agy's commands are not in the risk log either.
+- **Codex** does not record which terminal a session is in. If you open several in one folder and
+  they cannot be told apart, they are listed without activity.
+- When you answer a Codex request in its own terminal, Armada goes on saying it needs you until the
+  command finishes. Answering from inside Armada clears it at once.
 
 States Armada has guessed are drawn dimmer than those it was told.
 
@@ -74,18 +82,21 @@ a real terminal. `Ctrl-]` quits, terminating the vessel and its process group.
 
 ## Hooks
 
-Finding sessions needs no setup. To learn the moment a Claude Code session starts a tool or stops
-to wait for you, install the hook:
+Finding sessions needs no setup. To learn the moment one starts a tool, asks permission or stops to
+wait for you, install the hooks:
 
 ```bash
-armada hooks install    # every Claude Code session reports to the cockpit
+armada hooks install          # every agent found here; or name one: claude, codex, agy
 armada hooks status
-armada hooks remove     # undo
+armada hooks remove           # undo
 ```
 
-This edits `~/.claude/settings.json`, so it is a command you run rather than something the cockpit
-does by itself. It merges with hooks you already have and backs the file up first. The hook does
-nothing when no cockpit is running.
+This edits `~/.claude/settings.json`, `~/.codex/hooks.json` and `~/.gemini/config/hooks.json`, so it
+is a command you run rather than something the cockpit does by itself. It merges with hooks you
+already have and backs each file up first. The hooks do nothing when no cockpit is running.
+
+Codex skips new hooks until you trust them: run `/hooks` in Codex and approve the `armada-hook`
+entries.
 
 If you open a second cockpit, it takes over the hooks and the first one says so. The first gets
 them back when the second closes.

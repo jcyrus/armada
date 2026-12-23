@@ -11,9 +11,8 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A hook event from a supervised session.
 ///
-/// Events carry `session_id` rather than a vessel id: Armada spawns Claude Code
-/// with `--session-id`, so the value it reports is the one we chose, and events
-/// attribute themselves without any extra plumbing.
+/// Events carry the agent's own id for the session, which is what discovery
+/// knows it by too, so they attribute themselves without any extra plumbing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookEvent {
     /// About to run a tool.
@@ -32,14 +31,22 @@ pub enum HookEvent {
         session_id: String,
         last_message: Option<String>,
     },
-    /// The agent wants attention — a permission request, or an idle prompt.
+    /// The agent is asking for permission to run a tool, right now.
+    Permission {
+        session_id: String,
+        tool_name: String,
+        summary: Option<String>,
+    },
+    /// The agent wants attention, for whatever reason it gives. Claude Code
+    /// sends this some seconds after a permission request goes unanswered, and
+    /// a while after finishing.
     Notification {
         session_id: String,
         message: Option<String>,
     },
-    /// You submitted a prompt: the agent is no longer waiting on you.
+    /// The agent has the floor again: it is no longer waiting on you.
     UserPrompt { session_id: String },
-    /// Anything else Claude Code sends. Kept rather than dropped so an
+    /// Anything else an agent sends. Kept rather than dropped so an
     /// unrecognised event is visible instead of silently ignored.
     Other { session_id: String, name: String },
 }
@@ -49,6 +56,7 @@ impl HookEvent {
         match self {
             Self::PreToolUse { session_id, .. }
             | Self::PostToolUse { session_id, .. }
+            | Self::Permission { session_id, .. }
             | Self::Stop { session_id, .. }
             | Self::Notification { session_id, .. }
             | Self::UserPrompt { session_id }
@@ -57,6 +65,10 @@ impl HookEvent {
     }
 
     fn parse(value: &serde_json::Value) -> Option<Self> {
+        // `agy` has names of its own for everything.
+        if value.get("conversationId").is_some() {
+            return Self::parse_agy(value);
+        }
         let session_id = value.get("session_id")?.as_str()?.to_string();
         let name = value.get("hook_event_name")?.as_str()?.to_string();
 
@@ -70,6 +82,11 @@ impl HookEvent {
                 session_id,
                 tool_name: string_field(value, "tool_name").unwrap_or_default(),
             },
+            "PermissionRequest" => Self::Permission {
+                session_id,
+                tool_name: string_field(value, "tool_name").unwrap_or_default(),
+                summary: summarise_tool_input(value.get("tool_input")),
+            },
             "Stop" => Self::Stop {
                 session_id,
                 last_message: string_field(value, "last_assistant_message"),
@@ -79,6 +96,36 @@ impl HookEvent {
                 message: string_field(value, "message"),
             },
             "UserPromptSubmit" => Self::UserPrompt { session_id },
+            _ => Self::Other { session_id, name },
+        })
+    }
+
+    fn parse_agy(value: &serde_json::Value) -> Option<Self> {
+        let session_id = string_field(value, "conversationId")?;
+        // A subagent has a conversation of its own, and its finishing says
+        // nothing about the one it is working for.
+        if string_field(value, "rootConversationId").is_some_and(|root| root != session_id) {
+            return None;
+        }
+        let name = string_field(value, "hookEventName")?;
+        Some(match name.as_str() {
+            "PostToolUse" => Self::PostToolUse {
+                session_id,
+                tool_name: value
+                    .get("toolCall")
+                    .and_then(|call| string_field(call, "name"))
+                    .unwrap_or_default(),
+            },
+            // Before every call to the model, so also after each tool.
+            "PreInvocation" => Self::UserPrompt { session_id },
+            // Something it left running in the background will wake it again.
+            "Stop" if value.get("fullyIdle").and_then(|v| v.as_bool()) == Some(false) => {
+                Self::Other { session_id, name }
+            }
+            "Stop" => Self::Stop {
+                session_id,
+                last_message: string_field(value, "error"),
+            },
             _ => Self::Other { session_id, name },
         })
     }
@@ -239,53 +286,12 @@ fn accept_loop(listener: UnixListener, deliver: Arc<Deliver>) {
 
 fn read_event(stream: &UnixStream) -> Option<HookEvent> {
     // A peer that connects and says nothing must not hold a thread for ever.
-    stream.set_read_timeout(Some(READ_TIMEOUT)).ok()?;
+    // Refused by macOS if it has already hung up, as the shim does once it has
+    // spoken. Then there is no waiting to limit, and still an event to read.
+    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).ok()?;
     HookEvent::parse(&serde_json::from_str(line.trim()).ok()?)
-}
-
-/// The hook configuration Armada injects into a supervised session.
-///
-/// Passed to `claude --settings '<json>'`, which **merges** with the user's own
-/// settings rather than replacing them — verified, because clobbering someone's
-/// existing hooks would be a silent and nasty surprise.
-///
-/// | event | what it buys |
-/// |---|---|
-/// | `PreToolUse` | what the agent is running *right now* |
-/// | `PostToolUse` | the tool finished |
-/// | `Stop` | the agent is **waiting for you**, with what it last said |
-/// | `Notification` | the agent is asking for something |
-/// | `UserPromptSubmit` | you replied, so it is no longer waiting |
-pub fn settings_json(hook_binary: &Path, socket: &Path) -> String {
-    let command = format!("{} {}", shell_quote(hook_binary), shell_quote(socket));
-    let entry = |matcher: Option<&str>| match matcher {
-        Some(m) => serde_json::json!({
-            "matcher": m,
-            "hooks": [{"type": "command", "command": command}]
-        }),
-        None => serde_json::json!({
-            "hooks": [{"type": "command", "command": command}]
-        }),
-    };
-
-    serde_json::json!({
-        "hooks": {
-            "PreToolUse": [entry(Some("*"))],
-            "PostToolUse": [entry(Some("*"))],
-            "Stop": [entry(None)],
-            "Notification": [entry(None)],
-            "UserPromptSubmit": [entry(None)],
-        }
-    })
-    .to_string()
-}
-
-/// Single-quote a path for the shell Claude Code runs hook commands through.
-fn shell_quote(path: &Path) -> String {
-    let s = path.to_string_lossy();
-    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]
@@ -374,6 +380,68 @@ mod tests {
     }
 
     #[test]
+    fn a_permission_request_says_what_for() {
+        // The same from Claude Code and Codex.
+        let event = parse(json!({
+            "session_id": "abc",
+            "hook_event_name": "PermissionRequest",
+            "tool_name": "Bash",
+            "tool_input": {"command": "touch x"}
+        }));
+        assert_eq!(
+            event,
+            Some(HookEvent::Permission {
+                session_id: "abc".into(),
+                tool_name: "Bash".into(),
+                summary: Some("touch x".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn agy_events_are_understood() {
+        let event = |name: &str, extra: serde_json::Value| {
+            let mut v = json!({
+                "conversationId": "c", "rootConversationId": "c", "hookEventName": name
+            });
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            parse(v)
+        };
+        let session_id = "c".to_string();
+        assert_eq!(
+            event("PostToolUse", json!({"toolCall": {"name": "run_command"}})),
+            Some(HookEvent::PostToolUse {
+                session_id: session_id.clone(),
+                tool_name: "run_command".into()
+            })
+        );
+        assert_eq!(
+            event("PreInvocation", json!({})),
+            Some(HookEvent::UserPrompt {
+                session_id: session_id.clone()
+            })
+        );
+        assert_eq!(
+            event("Stop", json!({"fullyIdle": true, "error": ""})),
+            Some(HookEvent::Stop {
+                session_id,
+                last_message: None
+            })
+        );
+        assert!(matches!(
+            event("Stop", json!({"fullyIdle": false})),
+            Some(HookEvent::Other { .. })
+        ));
+        assert_eq!(
+            event("Stop", json!({"rootConversationId": "parent"})),
+            None,
+            "a subagent finishing is not the session finishing"
+        );
+    }
+
+    #[test]
     fn events_without_a_session_are_rejected() {
         // Nothing can be attributed to a vessel without one.
         assert!(parse(json!({"hook_event_name": "Stop"})).is_none());
@@ -441,6 +509,22 @@ mod tests {
             report(&dir.0, &format!("s{i}"));
         }
         assert_eq!(rx.try_iter().count(), 5);
+    }
+
+    #[test]
+    fn an_event_counts_even_if_its_sender_is_already_gone() {
+        use std::io::Write;
+        let dir = Dir::new("gone");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _server = HookServer::bind(&dir.0, move |e| drop(tx.send(e))).unwrap();
+        for _ in 0..50 {
+            let mut stream = UnixStream::connect(well_known_socket(&dir.0)).unwrap();
+            stream
+                .write_all(b"{\"session_id\":\"a\",\"hook_event_name\":\"Stop\"}\n")
+                .unwrap();
+            drop(stream);
+            rx.recv_timeout(Duration::from_secs(5)).expect("delivered");
+        }
     }
 
     #[test]

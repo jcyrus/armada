@@ -15,6 +15,7 @@ mod install;
 mod ledger;
 mod locate;
 mod notify;
+mod recent;
 mod redact;
 mod risk;
 mod spawn;
@@ -25,6 +26,7 @@ mod ui;
 use std::process::ExitCode;
 
 use app::App;
+use install::Target;
 use terminal::TerminalGuard;
 
 const USAGE: &str = "\
@@ -34,9 +36,12 @@ USAGE:
     armada [COMMAND]
 
 COMMANDS:
-    hooks install   report every Claude Code session on this machine to the
-                    cockpit (merges into ~/.claude/settings.json, reversible)
-    hooks remove    take Armada's hooks back out
+    hooks install [claude|codex|agy]
+                    have agents report to the cockpit whatever they are doing,
+                    in every terminal (merges into their own hook settings,
+                    reversible); all that are found here, unless you name one
+    hooks remove [claude|codex|agy]
+                    take Armada's hooks back out
     hooks status    show what is installed
 
     rules           show which risk rules are loaded, and from where
@@ -70,7 +75,10 @@ fn main() -> ExitCode {
     // itself, so it is a command you run deliberately and can undo — never
     // something the cockpit arranges on first start.
     if args.first().map(String::as_str) == Some("hooks") {
-        return run_hooks(args.get(1).map(String::as_str));
+        return run_hooks(
+            args.get(1).map(String::as_str),
+            args.get(2).map(String::as_str),
+        );
     }
 
     if args.first().map(String::as_str) == Some("rules") {
@@ -200,34 +208,47 @@ fn run_rules(args: &[String]) -> ExitCode {
     }
 }
 
-fn run_hooks(action: Option<&str>) -> ExitCode {
-    let result = match action {
-        Some("install") => install::install(),
-        Some("remove") | Some("uninstall") => install::remove(),
-        Some("status") | None => Ok(install::status()),
+fn run_hooks(action: Option<&str>, agent: Option<&str>) -> ExitCode {
+    let act: fn(Target) -> std::io::Result<String> = match action {
+        Some("install") => install::install,
+        Some("remove" | "uninstall") => install::remove,
+        Some("status") | None => install::status,
         Some(other) => {
             eprintln!("armada hooks: unknown action: {other}");
             eprintln!("expected: install, remove, status");
             return ExitCode::FAILURE;
         }
     };
-
-    match result {
-        Ok(report) => {
-            println!("{}", report.message);
-            println!("  settings: {}", report.settings.display());
-            if action == Some("install") {
-                println!();
-                println!("Every Claude Code session now reports to the cockpit while it is");
-                println!("running, and no-ops when it is not. Undo with: armada hooks remove");
+    let targets: Vec<Target> = match agent {
+        None | Some("all") => Target::ALL.into_iter().filter(|t| t.is_present()).collect(),
+        Some(name) => match Target::named(name) {
+            Some(target) => vec![target],
+            None => {
+                eprintln!("armada hooks: unknown agent: {name}");
+                eprintln!("expected: claude, codex, agy");
+                return ExitCode::FAILURE;
             }
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("armada hooks: {e}");
-            ExitCode::FAILURE
+        },
+    };
+    if targets.is_empty() {
+        println!("no supported agent has been used on this machine");
+    }
+
+    // One that fails must not keep the others from being done.
+    let mut code = ExitCode::SUCCESS;
+    for target in targets {
+        match act(target) {
+            Ok(message) => {
+                println!("{:<8}{message}", target.name());
+                println!("        {}", target.settings().display());
+            }
+            Err(e) => {
+                eprintln!("{:<8}{e}", target.name());
+                code = ExitCode::FAILURE;
+            }
         }
     }
+    code
 }
 
 fn run() -> std::io::Result<()> {

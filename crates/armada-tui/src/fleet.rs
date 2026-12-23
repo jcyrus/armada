@@ -1,9 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use armada_adapter::claude_code::{Activity, mint_session_id};
+use armada_adapter::activity::{Activity, Phase};
+use armada_adapter::claude_code::mint_session_id;
+use armada_adapter::{Found, short_duration};
 use armada_core::{ExitReason, Geometry, VesselId};
 use armada_pty::{SharedGrid, Vessel, VesselRegistry, VesselSpec};
 use armada_tmux::{Hosted, NewSession, Server};
@@ -99,8 +101,8 @@ pub struct Session {
     /// The name of its session on Armada's tmux server. `None` means it runs
     /// directly under the cockpit and ends with it.
     pub hosted: Option<String>,
-    /// The Claude Code session id, when this vessel is one. Hook events carry
-    /// it, which is how they attribute themselves to a vessel.
+    /// The agent's own id for the session, once known. Hook events carry it,
+    /// which is how they attribute themselves to a row.
     pub session_id: Option<String>,
     /// The most recent thing a hook told us. `None` means we have only
     /// inference to go on.
@@ -199,7 +201,7 @@ pub struct Fleet {
     ended: HashSet<String>,
     sessions: HashMap<VesselId, Session>,
     order: Vec<VesselId>,
-    /// Claude Code session id to vessel, so a hook event can find its vessel.
+    /// Agent session id to vessel, so a hook event can find its vessel.
     by_session: HashMap<String, VesselId>,
     /// What the cursor points at, by identity.
     ///
@@ -223,7 +225,10 @@ pub struct Fleet {
     /// this is what those reports become. Without it the events arrive and are
     /// thrown away, which is exactly what installing the hook is meant to fix.
     external_observed: HashMap<String, Observed>,
-    /// What each Claude Code session has done, by session id, from transcripts.
+    /// When each session last asked for something, by session id. Compared with
+    /// when an agent last said it was busy, to tell that it has been answered.
+    asked: HashMap<String, SystemTime>,
+    /// What each session has done, by session id, from transcripts.
     activity: HashMap<String, Activity>,
     /// Called from a reader thread when any vessel produces output.
     on_output: Arc<dyn Fn() + Send + Sync>,
@@ -245,6 +250,7 @@ impl Fleet {
             hook_socket: None,
             external: Vec::new(),
             external_observed: HashMap::new(),
+            asked: HashMap::new(),
             activity: HashMap::new(),
             on_output: Arc::new(|| {}),
         }
@@ -379,10 +385,9 @@ impl Fleet {
 
     /// Start a vessel in `cwd` running `command`.
     ///
-    /// When the command is Claude Code, a session id is minted and passed as
-    /// `--session-id`. That fixes the transcript's filename before the process
-    /// starts, which is what makes the vessel-to-transcript mapping a lookup
-    /// rather than a guess about which file appeared most recently.
+    /// Claude Code can be told its session id and given hooks for that session
+    /// alone, so it reports from the first moment. Other agents are recognised
+    /// by discovery shortly after, and report if their hooks are installed.
     pub fn spawn(&mut self, cwd: &Path, command: &str) -> armada_pty::Result<VesselId> {
         let mut parts = command.split_whitespace().map(str::to_string);
         let program = parts.next().unwrap_or_else(|| "sh".into());
@@ -394,20 +399,29 @@ impl Fleet {
             .is_some_and(|n| n == "claude");
 
         let mut session_id = None;
-        if is_claude && !args.iter().any(|a| a == "--session-id") {
-            // Choosing the id up front is what makes the transcript a lookup
-            // rather than a guess, and it is the same id hook events report.
-            let id = mint_session_id();
-            args.push("--session-id".into());
-            args.push(id.clone());
-            session_id = Some(id);
-
-            // Hooks turn guessed states into observed ones. Passed inline so
-            // nothing in the user's project is touched; `--settings` merges
-            // with their own settings rather than replacing them.
+        if is_claude {
+            // Continuing a conversation keeps the id that it has.
+            const KEEPS_ITS_OWN: &[&str] = &[
+                "--session-id",
+                "-c",
+                "--continue",
+                "-r",
+                "--resume",
+                "--from-pr",
+            ];
+            let named = |a: &String| {
+                KEEPS_ITS_OWN.contains(&a.split_once('=').map_or(a.as_str(), |(flag, _)| flag))
+            };
+            if !args.iter().any(named) {
+                let id = mint_session_id();
+                args.push("--session-id".into());
+                args.push(id.clone());
+                session_id = Some(id);
+            }
+            // Passed inline so that nothing in the user's project is touched.
             if let (Some(binary), Some(socket)) = (&self.hook_binary, &self.hook_socket) {
                 args.push("--settings".into());
-                args.push(crate::hooks::settings_json(binary, socket));
+                args.push(crate::install::claude_settings(binary, socket));
             }
         }
 
@@ -567,6 +581,15 @@ impl Fleet {
 
     /// Record a session's totals so far.
     pub fn set_activity(&mut self, session_id: String, activity: Activity) {
+        // Interrupting an agent is reported by no hook, so whatever it was last
+        // said to be doing or asking would stand for ever.
+        let before = self
+            .activity
+            .get(&session_id)
+            .map_or(0, |a| a.interruptions);
+        if activity.phase == Some(Phase::Interrupted) && activity.interruptions > before {
+            self.set_observed(&session_id, None);
+        }
         self.activity.insert(session_id, activity);
     }
 
@@ -575,7 +598,7 @@ impl Fleet {
     pub fn selected_activity(&self) -> Option<&Activity> {
         let id = match &self.selection {
             Some(Selection::Owned(id)) => self.get(id)?.session_id.as_deref()?,
-            _ => self.selected_external()?.id.as_str(),
+            _ => self.selected_external()?.session.as_deref()?,
         };
         self.activity.get(id)
     }
@@ -590,56 +613,65 @@ impl Fleet {
     ///
     /// The label is what the cockpit shows; `None` means no row matches yet.
     pub fn apply_hook(&mut self, event: &HookEvent) -> Option<String> {
-        let observed = self.observed_for(event);
-
-        // A session Armada started: update the vessel directly.
-        if let Some(id) = self.by_session.get(event.session_id()).cloned()
-            && let Some(session) = self.sessions.get_mut(&id)
-        {
-            session.observed = observed;
-            return Some(session.label.clone());
+        let sid = event.session_id();
+        // The first notice of a request says what for. Those that follow it, or
+        // follow the end of a turn, only repeat that it is waiting.
+        let repeats = matches!(event, HookEvent::Notification { .. })
+            && self.observed(sid).is_some_and(Observed::needs_you);
+        if !repeats {
+            let observed = observed_for(event);
+            if matches!(observed, Some(Observed::Attention { .. })) {
+                self.asked.insert(sid.to_string(), SystemTime::now());
+            }
+            self.set_observed(sid, observed);
         }
 
-        // Otherwise it is a session we merely discovered. Keep its state
-        // anyway: with a global hook installed these are most of them.
-        let sid = event.session_id().to_string();
-        match observed {
-            Some(o) => {
-                self.external_observed.insert(sid.clone(), o);
-            }
-            None => {
-                self.external_observed.remove(&sid);
-            }
+        if let Some(id) = self.by_session.get(sid) {
+            return self.get(id).map(|s| s.label.clone());
         }
-        // `None` means it reported before discovery caught up with it. The
-        // state is already stored, so the next refresh will show it.
+        // `None` means it reported before discovery caught up with it. Its
+        // state is stored all the same, for when that happens.
         self.external
             .iter()
-            .find(|e| e.id == sid)
+            .find(|e| e.session.as_deref() == Some(sid))
             .map(|e| e.label.clone())
     }
 
-    /// What a hook event says about a session's state.
-    fn observed_for(&self, event: &HookEvent) -> Option<Observed> {
-        match event {
-            HookEvent::PreToolUse {
-                tool_name, summary, ..
-            } => Some(Observed::Running {
-                tool: tool_name.clone(),
-                summary: summary.clone(),
-            }),
-            // The tool finished but the turn has not: fall back to inference
-            // rather than claiming to know what happens next.
-            HookEvent::PostToolUse { .. } => None,
-            HookEvent::Stop { last_message, .. } => Some(Observed::Waiting {
-                message: last_message.clone(),
-            }),
-            HookEvent::Notification { message, .. } => Some(Observed::Attention {
-                message: message.clone(),
-            }),
-            // You answered, so it is no longer waiting on you.
-            HookEvent::UserPrompt { .. } => None,
-            HookEvent::Other { .. } => None,
+    fn observed(&self, sid: &str) -> Option<&Observed> {
+        match self.by_session.get(sid) {
+            Some(id) => self.get(id)?.observed.as_ref(),
+            None => self.external_observed.get(sid),
+        }
+    }
+
+    /// Record what a session is known to be doing, or that it is not known.
+    ///
+    /// Kept for sessions Armada did not start as well: with hooks installed for
+    /// the whole machine these are most of them.
+    fn set_observed(&mut self, sid: &str, observed: Option<Observed>) {
+        if let Some(id) = self.by_session.get(sid)
+            && let Some(session) = self.sessions.get_mut(id)
+        {
+            session.observed = observed;
+        } else if let Some(observed) = observed {
+            self.external_observed.insert(sid.to_string(), observed);
+        } else {
+            self.external_observed.remove(sid);
+        }
+    }
+
+    /// The selected session was just typed into, so whatever it asked is being
+    /// answered. No hook says so until the tool it asked about has finished,
+    /// which can be a long time.
+    pub fn answered(&mut self) {
+        let sid = match &self.selection {
+            Some(Selection::Owned(id)) => self.get(id).and_then(|s| s.session_id.clone()),
+            _ => self.selected_external().and_then(|e| e.session.clone()),
+        };
+        if let Some(sid) = sid
+            && matches!(self.observed(&sid), Some(Observed::Attention { .. }))
+        {
+            self.set_observed(&sid, None);
         }
     }
 
@@ -705,24 +737,41 @@ impl Fleet {
         // `/resume` both change it, and agents other than Claude Code never
         // had one.
         for d in &found {
-            if let Place::Hosted(name) = &d.place
+            if let (Place::Hosted(name), Some(sid)) = (&d.place, &d.session)
                 && let Some(id) = self.by_name(name)
                 && let Some(session) = self.sessions.get_mut(&id)
-                && session.session_id.as_ref() != Some(&d.id)
+                && session.session_id.as_ref() != Some(sid)
             {
-                if let Some(old) = session.session_id.replace(d.id.clone()) {
+                if let Some(old) = session.session_id.replace(sid.clone()) {
                     self.by_session.remove(&old);
                 }
-                session.observed = self.external_observed.remove(&d.id);
-                self.by_session.insert(d.id.clone(), id);
+                session.observed = self.external_observed.remove(sid);
+                self.by_session.insert(sid.clone(), id);
+            }
+            // It says it is busy since it last asked for something, so it has
+            // had its answer.
+            if let (Some(sid), Some(busy)) = (&d.session, d.busy_since)
+                && self.asked.get(sid).is_some_and(|asked| *asked < busy)
+                && matches!(self.observed(sid), Some(Observed::Attention { .. }))
+            {
+                self.set_observed(sid, None);
             }
         }
 
-        found.retain(|d| !self.by_session.contains_key(&d.id));
+        // What runs inside one of Armada's own sessions is that session, even
+        // before it can be told which conversation it is having.
+        found.retain(|d| match (&d.place, &d.session) {
+            (Place::Hosted(name), _) if self.by_name(name).is_some() => false,
+            (_, Some(sid)) => !self.by_session.contains_key(sid),
+            _ => true,
+        });
 
-        let live =
-            |id: &String| self.by_session.contains_key(id) || found.iter().any(|d| &d.id == id);
-        self.activity.retain(|id, _| live(id));
+        let live = |sid: &String| {
+            self.by_session.contains_key(sid)
+                || found.iter().any(|d| d.session.as_ref() == Some(sid))
+        };
+        self.activity.retain(|sid, _| live(sid));
+        self.asked.retain(|sid, _| live(sid));
 
         self.external = found;
         self.apply_reports();
@@ -736,7 +785,9 @@ impl Fleet {
     /// the next survey.
     fn apply_reports(&mut self) {
         for row in &mut self.external {
-            row.reported = self.external_observed.get(&row.id).cloned();
+            let sid = row.session.as_ref();
+            row.reported = sid.and_then(|s| self.external_observed.get(s)).cloned();
+            row.progress = sid.and_then(|s| self.activity.get(s)?.progress());
         }
     }
 
@@ -884,24 +935,43 @@ impl Fleet {
     }
 }
 
-/// A short, human name for a working directory: its last component.
+/// What a hook event says about a session's state.
+fn observed_for(event: &HookEvent) -> Option<Observed> {
+    match event {
+        HookEvent::PreToolUse {
+            tool_name, summary, ..
+        } => Some(Observed::Running {
+            tool: tool_name.clone(),
+            summary: summary.clone(),
+        }),
+        HookEvent::Permission {
+            tool_name, summary, ..
+        } => Some(Observed::Attention {
+            message: Some(match summary {
+                Some(summary) => format!("wants to use {tool_name}: {summary}"),
+                None => format!("wants to use {tool_name}"),
+            }),
+        }),
+        HookEvent::Stop { last_message, .. } => Some(Observed::Waiting {
+            message: last_message.clone(),
+        }),
+        HookEvent::Notification { message, .. } => Some(Observed::Attention {
+            message: message.clone(),
+        }),
+        // It is getting on with something, but what is not known: fall back to
+        // inference rather than claim to know.
+        HookEvent::PostToolUse { .. } | HookEvent::UserPrompt { .. } | HookEvent::Other { .. } => {
+            None
+        }
+    }
+}
+
+/// A row in the fleet list. for a working directory: its last component.
 fn label_for(cwd: &Path) -> String {
     cwd.file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("/")
         .to_string()
-}
-
-/// Compact durations for a table: `4s`, `12m`, `3h`.
-pub fn short_duration(d: Duration) -> String {
-    let secs = d.as_secs();
-    if secs < 60 {
-        format!("{secs}s")
-    } else if secs < 3600 {
-        format!("{}m", secs / 60)
-    } else {
-        format!("{}h", secs / 3600)
-    }
 }
 
 /// A row in the fleet list.
@@ -915,22 +985,26 @@ pub enum FleetItem<'a> {
 
 /// An agent session Armada did not start, from any agent it can discover.
 ///
-/// Deliberately flattened to what the fleet list needs. Claude Code and `agy`
-/// expose completely different things — a status field versus a lock file and a
-/// history log — and the cockpit should not make the operator care which.
+/// Deliberately flattened to what the fleet list needs: agents expose entirely
+/// different things, and the cockpit should not make its operator care which.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Discovered {
     /// Which agent it is, shown so the two are never confused.
     pub agent: &'static str,
-    /// The agent's own id for this session. Never displayed; it exists so the
-    /// cursor can point at a row by identity rather than by position.
-    pub id: String,
+    /// Identifies the row for as long as it lasts, so that the cursor can point
+    /// at it by identity rather than by position.
+    pub key: String,
+    /// The agent's id for the conversation, if it is known which it is having.
+    pub session: Option<String>,
     pub label: String,
-    /// What discovery alone could tell: a registry status with an age, or when
-    /// the session was last asked something. Read through [`Self::detail`],
-    /// which prefers a hook report when there is one.
-    pub status: String,
+    /// What the agent says of itself, if anything. Read through
+    /// [`Self::detail`], which prefers a hook report when there is one.
+    pub status: Option<String>,
     pub status_needs_you: bool,
+    /// When it last said that it was busy.
+    pub busy_since: Option<SystemTime>,
+    /// What its transcript suggests it is doing, for agents that say nothing.
+    pub progress: Option<String>,
     /// The last thing a hook said about this session, if Armada's hook is
     /// installed globally and this session has run a tool since.
     pub reported: Option<Observed>,
@@ -941,6 +1015,23 @@ pub struct Discovered {
 }
 
 impl Discovered {
+    pub fn new(found: Found, place: Place) -> Self {
+        Self {
+            agent: found.agent,
+            key: found.key,
+            session: found.session,
+            label: found.label,
+            status: found.status,
+            status_needs_you: found.needs_you,
+            busy_since: found.busy_since,
+            progress: None,
+            reported: None,
+            place,
+            pid: found.pid,
+            cwd: found.cwd,
+        }
+    }
+
     /// The best available answer to "what is this one doing".
     ///
     /// A hook report is first-hand and outranks the registry's status field,
@@ -948,7 +1039,11 @@ impl Discovered {
     pub fn detail(&self) -> String {
         match &self.reported {
             Some(o) => o.label(),
-            None => self.status.clone(),
+            None => self
+                .status
+                .clone()
+                .or_else(|| self.progress.clone())
+                .unwrap_or_else(|| "no recent status".into()),
         }
     }
 
@@ -968,14 +1063,6 @@ mod tests {
     fn labels_come_from_the_directory_name() {
         assert_eq!(label_for(Path::new("/Users/x/Projects/armada")), "armada");
         assert_eq!(label_for(Path::new("/")), "/");
-    }
-
-    #[test]
-    fn durations_are_compact() {
-        assert_eq!(short_duration(Duration::from_secs(4)), "4s");
-        assert_eq!(short_duration(Duration::from_secs(59)), "59s");
-        assert_eq!(short_duration(Duration::from_secs(60)), "1m");
-        assert_eq!(short_duration(Duration::from_secs(3600)), "1h");
     }
 
     #[test]
@@ -1014,10 +1101,13 @@ mod tests {
     fn discovered(agent: &'static str, id: &str) -> Discovered {
         Discovered {
             agent,
-            id: id.into(),
+            key: id.into(),
+            session: Some(id.into()),
             label: id.into(),
-            status: "no recent status".into(),
+            status: None,
             status_needs_you: false,
+            busy_since: None,
+            progress: None,
             reported: None,
             place: Place::Elsewhere,
             pid: None,
@@ -1063,13 +1153,97 @@ mod tests {
         // that stopped to ask a question still reads "busy 3s" there forever.
         let mut fleet = Fleet::new(Geometry::new(80, 24), None);
         let mut row = discovered("claude", "sid-1");
-        row.status = "busy 3s".into();
+        row.status = Some("busy 3s".into());
         fleet.external = vec![row];
         assert_eq!(fleet.external[0].detail(), "busy 3s");
 
         fleet.apply_hook(&stop_hook("sid-1"));
         fleet.apply_reports();
         assert_eq!(fleet.external[0].detail(), "WAITING");
+    }
+
+    fn permission_hook(session_id: &str) -> HookEvent {
+        HookEvent::Permission {
+            session_id: session_id.into(),
+            tool_name: "Bash".into(),
+            summary: Some("cargo test".into()),
+        }
+    }
+
+    #[test]
+    fn a_request_is_not_replaced_by_a_vaguer_reminder_of_it() {
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
+        fleet.apply_hook(&permission_hook("a"));
+        let first = fleet.observed("a").cloned();
+        fleet.apply_hook(&HookEvent::Notification {
+            session_id: "a".into(),
+            message: Some("Claude needs your permission".into()),
+        });
+        assert_eq!(fleet.observed("a").cloned(), first);
+        assert!(matches!(
+            first,
+            Some(Observed::Attention { message: Some(m) }) if m.contains("cargo test")
+        ));
+    }
+
+    #[test]
+    fn a_request_stands_until_it_is_answered_one_way_or_another() {
+        let ask = || {
+            let mut fleet = Fleet::new(Geometry::new(80, 24), None);
+            fleet.external = vec![discovered("claude", "a")];
+            fleet.reconcile_selection();
+            fleet.apply_hook(&permission_hook("a"));
+            assert_eq!(fleet.needing_attention(), 0, "not until the next tick");
+            fleet.tick();
+            assert_eq!(fleet.needing_attention(), 1);
+            fleet
+        };
+
+        // Typed into from here.
+        let mut fleet = ask();
+        fleet.answered();
+        assert!(fleet.observed("a").is_none());
+
+        // Answered in its own terminal: it says it is busy again.
+        let mut fleet = ask();
+        let mut row = discovered("claude", "a");
+        row.busy_since = Some(SystemTime::now() - Duration::from_secs(60));
+        fleet.set_discovered(vec![row.clone()]);
+        assert!(fleet.observed("a").is_some(), "that was before it asked");
+        row.busy_since = Some(SystemTime::now() + Duration::from_secs(1));
+        fleet.set_discovered(vec![row]);
+        assert!(fleet.observed("a").is_none());
+
+        // Interrupted, which only its transcript mentions.
+        let mut fleet = ask();
+        let mut activity = Activity::default();
+        fleet.set_activity("a".into(), activity.clone());
+        assert!(fleet.observed("a").is_some());
+        activity.phase = Some(Phase::Interrupted);
+        activity.interruptions = 1;
+        fleet.set_activity("a".into(), activity.clone());
+        assert!(fleet.observed("a").is_none());
+        // Having been interrupted once must not hide the next request.
+        fleet.apply_hook(&permission_hook("a"));
+        fleet.set_activity("a".into(), activity);
+        assert!(fleet.observed("a").is_some());
+    }
+
+    #[test]
+    fn an_agent_that_says_nothing_is_judged_by_its_transcript() {
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
+        fleet.external = vec![discovered("codex", "a")];
+        fleet.tick();
+        assert_eq!(fleet.external[0].detail(), "no recent status");
+        fleet.set_activity(
+            "a".into(),
+            Activity {
+                phase: Some(Phase::Working),
+                ..Default::default()
+            },
+        );
+        fleet.tick();
+        assert_eq!(fleet.external[0].detail(), "working");
     }
 
     #[test]
@@ -1140,7 +1314,7 @@ mod tests {
 
         fleet.select_next();
         fleet.select_next();
-        assert_eq!(fleet.selected_external().unwrap().id, "c");
+        assert_eq!(fleet.selected_external().unwrap().label, "c");
 
         // "a" exits between refreshes; everything below it shifts up by one.
         // Index 2 now holds "d", so anything position-based lands on the wrong
@@ -1153,7 +1327,7 @@ mod tests {
         fleet.reconcile_selection();
 
         assert_eq!(
-            fleet.selected_external().unwrap().id,
+            fleet.selected_external().unwrap().label,
             "c",
             "the cursor must follow the session, not the position"
         );
@@ -1169,14 +1343,14 @@ mod tests {
         ];
         fleet.reconcile_selection();
         fleet.select_next();
-        assert_eq!(fleet.selected_external().unwrap().id, "b");
+        assert_eq!(fleet.selected_external().unwrap().label, "b");
 
         // The selected session itself exits.
         fleet.external = vec![discovered("claude", "a"), discovered("agy", "c")];
         fleet.reconcile_selection();
 
         // Something sensible takes its place rather than the cursor vanishing.
-        assert_eq!(fleet.selected_external().unwrap().id, "c");
+        assert_eq!(fleet.selected_external().unwrap().label, "c");
     }
 
     #[test]
@@ -1261,6 +1435,6 @@ pub enum Selection {
 impl Discovered {
     /// Stable across refreshes, and unique across agents.
     fn key(&self) -> String {
-        format!("{}:{}", self.agent, self.id)
+        format!("{}:{}", self.agent, self.key)
     }
 }
