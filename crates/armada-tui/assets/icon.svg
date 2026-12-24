@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b3a58"/>
+      <stop offset="1" stop-color="#08121f"/>
+    </linearGradient>
+    <linearGradient id="sail" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#63e6da"/>
+      <stop offset="1" stop-color="#2fb5aa"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="186"/></clipPath>
+    <g id="boat">
+      <path d="M-14-300V60H-176C-120-40-60-170-14-300Z"/>
+      <path d="M18-236V60H150C122-50 76-150 18-236Z"/>
+      <path d="M-196 92H176C158 156 112 188 52 188H-84C-140 188-180 152-196 92Z"/>
+    </g>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#sea)"/>
+    <use href="#boat" transform="translate(276 566) scale(.52)" fill="#3a6a86"/>
+    <use href="#boat" transform="translate(770 566) scale(.52)" fill="#3a6a86"/>
+    <use href="#boat" transform="translate(520 560) scale(1.04)" fill="url(#sail)"/>
+    <path d="M100 772Q168 732 237 772T374 772T512 772T649 772T786 772T924 772V924H100Z" fill="#0d2236"/>
+    <path d="M100 772Q168 732 237 772T374 772T512 772T649 772T786 772T924 772" fill="none" stroke="#3fd0c4" stroke-width="14"/>
+  </g>
+  <circle cx="776" cy="262" r="66" fill="#ffb547"/>
+  <rect x="103" y="103" width="818" height="818" rx="183" fill="none" stroke="#fff" stroke-opacity=".12" stroke-width="6"/>
+</svg>

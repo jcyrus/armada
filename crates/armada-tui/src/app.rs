@@ -863,7 +863,7 @@ impl App {
         let quiet = self.last_interaction.elapsed();
         let on = &self.config.config.notify;
         if let Some(message) = self.notifier.message(on, &news, quiet) {
-            notify::send(&message);
+            notify::send(message);
         }
     }
 

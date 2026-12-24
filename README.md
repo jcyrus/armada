@@ -76,7 +76,11 @@ accent = "#6cb6ff"
 
 When you have not typed into Armada for 30 seconds, a desktop notification tells you which agent
 asks something or has finished, in which project, and what it said. Anything that looks like a
-credential is removed first. On Linux this needs `notify-send`.
+credential is removed first.
+
+Run `armada notify` once to try it. On macOS that puts together a small app, `~/.armada/Armada.app`,
+so that notifications carry Armada's name and icon, and macOS asks whether to allow them. On Linux
+this needs `notify-send`.
 
 ## How it uses tmux
 
