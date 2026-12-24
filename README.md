@@ -39,9 +39,12 @@ start sessions of its own, and it finds the ones you started elsewhere.
 | `/`, `Ctrl-P` | filter the fleet, or find any session or command |
 | `n` `N` `x` | start a session, start another in the same directory, stop one |
 | `d` `D` | take a finished session off the list, or all of them |
+| `q` `Q` | quit and leave sessions running, or stop them all first; both ask |
 | `?` | all the keys |
 
 The mouse works too: click to select, click a terminal to type into it, and use the wheel to scroll.
+An agent that fills the screen, as Claude Code can, keeps its own history, so the wheel and `PgUp` are
+passed on to it.
 
 ### Starting a session
 
@@ -142,8 +145,8 @@ keystrokes to it. It never resizes those panes. `x` stops an agent there only af
 asking it to exit; the pane and its shell stay. Sessions outside tmux are listed, but only
 their own terminal can show them.
 
-Without tmux, Armada still works, but agents it starts stop when it quits. It says so on screen and
-asks first.
+Without tmux, Armada still works, but agents it starts stop when it quits. It says so on screen,
+and again when you quit.
 
 ## Armada cannot block anything
 

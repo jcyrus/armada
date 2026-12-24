@@ -321,6 +321,33 @@ pub fn read_stdin(send: impl Fn(Stdin) + Send + 'static) -> std::io::Result<()> 
     Ok(())
 }
 
+/// A notch of the wheel at this row and column, the way the program on `screen`
+/// asked to be told of it. `None` if it did not ask.
+pub fn wheel(
+    screen: &armada_pty::vt100::Screen,
+    up: bool,
+    (row, column): (u16, u16),
+) -> Option<Vec<u8>> {
+    use armada_pty::vt100::{MouseProtocolEncoding, MouseProtocolMode};
+    if matches!(
+        screen.mouse_protocol_mode(),
+        MouseProtocolMode::None | MouseProtocolMode::Press
+    ) {
+        return None;
+    }
+    let button = if up { 64 } else { 65 };
+    let (x, y) = (column + 1, row + 1);
+    if screen.mouse_protocol_encoding() == MouseProtocolEncoding::Sgr {
+        return Some(format!("\x1b[<{button};{x};{y}M").into_bytes());
+    }
+    // The old way has one byte for each, and puts nothing past the 223rd. The
+    // edge is as good a place for a wheel.
+    let byte = |n: u16| (n + 32).min(255) as u8;
+    let mut bytes = b"\x1b[M".to_vec();
+    bytes.extend([byte(button), byte(x), byte(y)]);
+    Some(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,6 +358,21 @@ mod tests {
             .into_iter()
             .map(|i| i.key)
             .collect()
+    }
+
+    #[test]
+    fn the_wheel_is_told_only_to_who_asked_and_as_they_asked() {
+        let told = |modes: &str, up| {
+            let mut parser = armada_pty::vt100::Parser::new(40, 300, 0);
+            parser.process(modes.as_bytes());
+            wheel(parser.screen(), up, (4, 249))
+        };
+        assert_eq!(told("", true), None);
+        assert_eq!(told("\x1b[?1049h", true), None);
+        let sgr = told("\x1b[?1003h\x1b[?1006h", true);
+        assert_eq!(sgr.unwrap(), b"\x1b[<64;250;5M");
+        let old = told("\x1b[?1000h", false);
+        assert_eq!(old.unwrap(), [0x1b, b'[', b'M', 97, 255, 37]);
     }
 
     #[test]

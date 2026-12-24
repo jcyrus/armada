@@ -143,13 +143,14 @@ pub fn discover_in(dir: &Path, is_alive: impl Fn(i32) -> bool) -> Vec<ExternalSe
         return Vec::new();
     };
 
-    let mut out: Vec<ExternalSession> = entries
+    let entries = entries
         .flatten()
         .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
         .filter_map(|e| std::fs::read_to_string(e.path()).ok())
         .filter_map(|text| parse(&text))
-        .filter(|s| is_alive(s.pid))
+        .filter(|e| is_alive(e.session.pid))
         .collect();
+    let mut out = joined(entries);
 
     // Stable ordering: oldest first, so the list does not reshuffle between
     // refreshes while someone is reading it.
@@ -161,7 +162,48 @@ pub fn discover_in(dir: &Path, is_alive: impl Fn(i32) -> bool) -> Vec<ExternalSe
     out
 }
 
-fn parse(text: &str) -> Option<ExternalSession> {
+/// What the registry says of one process.
+struct Entry {
+    session: ExternalSession,
+    /// What a background session goes by.
+    job: Option<String>,
+    /// The background session that this one's terminal shows instead of itself.
+    shows: Option<String>,
+}
+
+/// Every session once.
+///
+/// A conversation sent to the background goes on in a process of its own, while
+/// the terminal it was started in keeps showing it and taking its keys. To
+/// whoever is watching that is one session: the background one, there.
+fn joined(mut entries: Vec<Entry>) -> Vec<ExternalSession> {
+    let mut out = Vec::new();
+    while let Some(i) = entries.iter().position(|e| e.shows.is_some()) {
+        let Entry {
+            mut session, shows, ..
+        } = entries.swap_remove(i);
+        // Something of its own going on is not to be hidden.
+        let resting = !matches!(
+            session.status,
+            Some((ReportedStatus::Busy | ReportedStatus::Waiting, _))
+        );
+        if resting && let Some(j) = entries.iter().position(|e| e.job == shows) {
+            let shown = entries.swap_remove(j).session;
+            session = ExternalSession {
+                // Where it is, and what would have to stop for it to close.
+                pid: session.pid,
+                tmux: session.tmux,
+                started_at_ms: session.started_at_ms,
+                ..shown
+            };
+        }
+        out.push(session);
+    }
+    out.extend(entries.into_iter().map(|e| e.session));
+    out
+}
+
+fn parse(text: &str) -> Option<Entry> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
 
     // Claude Code keeps processes warm for background sessions to come, and
@@ -198,7 +240,7 @@ fn parse(text: &str) -> Option<ExternalSession> {
         _ => None,
     };
 
-    Some(ExternalSession {
+    let session = ExternalSession {
         session_id,
         pid,
         cwd,
@@ -209,6 +251,11 @@ fn parse(text: &str) -> Option<ExternalSession> {
         status,
         tmux: string("tmux"),
         started_at_ms,
+    };
+    Some(Entry {
+        session,
+        job: string("jobId"),
+        shows: string("parkedJobId"),
     })
 }
 
@@ -290,6 +337,46 @@ mod tests {
         assert!(discover_in(&d.0, |_| true).is_empty());
         d.write("1.json", &entry(""));
         assert_eq!(discover_in(&d.0, |_| true).len(), 1);
+    }
+
+    #[test]
+    fn a_terminal_and_the_background_session_it_shows_are_one() {
+        let now = now_ms();
+        let terminal = |status: &str| {
+            format!(
+                r#"{{"pid":1,"sessionId":"front","cwd":"/x","kind":"interactive","startedAt":5,
+                   "tmux":"a:@0.%0","status":"{status}","statusUpdatedAt":{now},
+                   "parkedJobId":"job"}}"#
+            )
+        };
+        let d = Dir::new("parked");
+        d.write("1.json", &terminal("idle"));
+        d.write(
+            "2.json",
+            &format!(
+                r#"{{"pid":2,"sessionId":"back","cwd":"/x","kind":"bg","name":"The work",
+                   "status":"busy","statusUpdatedAt":{now},"jobId":"job"}}"#
+            ),
+        );
+        let ids = |alive: fn(i32) -> bool| -> Vec<_> {
+            let found = discover_in(&d.0, alive);
+            found.into_iter().map(|s| (s.pid, s.session_id)).collect()
+        };
+
+        let found = discover_in(&d.0, |_| true);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].pid, &*found[0].session_id), (1, "back"));
+        assert_eq!(found[0].tmux.as_deref(), Some("a:@0.%0"));
+        assert_eq!(found[0].label(), "The work");
+        assert!(matches!(found[0].status, Some((ReportedStatus::Busy, _))));
+
+        // Either can be there without the other.
+        assert_eq!(ids(|pid| pid == 1), [(1, "front".to_string())]);
+        assert_eq!(ids(|pid| pid == 2), [(2, "back".to_string())]);
+
+        // A terminal with something of its own to say is not covered up.
+        d.write("1.json", &terminal("waiting"));
+        assert_eq!(ids(|_| true).len(), 2);
     }
 
     #[test]

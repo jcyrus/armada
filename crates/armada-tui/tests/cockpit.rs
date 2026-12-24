@@ -152,6 +152,20 @@ impl Cockpit {
         self.until(&format!("no {text}"), |s| !s.contains(text));
     }
 
+    /// Turn the wheel up over the last place that says `text`.
+    #[track_caller]
+    fn wheel_over(&mut self, text: &str) {
+        self.expect(text);
+        let screen = self.grid.contents();
+        let (y, x) = screen
+            .lines()
+            .enumerate()
+            .filter_map(|(y, line)| Some((y + 1, line[..line.rfind(text)?].chars().count() + 1)))
+            .last()
+            .unwrap();
+        self.keys(format!("\x1b[<64;{x};{y}M").as_bytes());
+    }
+
     /// Start `command` in the first directory offered, and step out of it.
     #[track_caller]
     fn start(&mut self, command: &str) {
@@ -174,7 +188,14 @@ impl Cockpit {
     }
 
     #[track_caller]
-    fn quits(mut self, keys: &[u8]) {
+    fn quits(mut self) {
+        self.keys(b"q");
+        self.expect("Quit Armada?");
+        self.ends_with(b"y");
+    }
+
+    #[track_caller]
+    fn ends_with(mut self, keys: &[u8]) {
         self.keys(keys);
         let reason = self
             .vessel
@@ -213,7 +234,7 @@ fn typing_zooming_and_stepping_out_all_leave_the_cockpit_intact() {
     for pane in ["FLEET", "WORKING", "ALT-SCREEN"] {
         c.expect(pane);
     }
-    c.quits(b"q");
+    c.quits();
 }
 
 #[test]
@@ -237,10 +258,16 @@ fn agents_survive_the_cockpit_being_killed() {
     c.expect("\u{b7} sh");
     c.expect("still-42");
 
-    // Quitting normally leaves it too, and stopping it needs a yes.
+    // Quitting normally leaves it too. That and stopping it need a yes.
     c.keys(b"xn");
     c.expect("new");
-    c.quits(b"q");
+    for quit in [&b"q"[..], b"\x03"] {
+        c.keys(quit);
+        c.expect("Your session keeps running.");
+        c.keys(b"\x1b");
+        c.expect_gone("Quit Armada?");
+    }
+    c.quits();
 
     let mut c = sandbox.cockpit();
     c.expect("still-42");
@@ -250,7 +277,7 @@ fn agents_survive_the_cockpit_being_killed() {
     c.expect("killed");
     c.keys(b"d");
     c.expect_gone("killed");
-    c.quits(b"q");
+    c.quits();
 }
 
 #[test]
@@ -292,7 +319,7 @@ fn finished_sessions_are_cleared_at_once_and_running_ones_stay() {
     c.keys(format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m").as_bytes());
     c.expect("dismissed 1 session");
     c.expect_gone("ENDED");
-    c.quits(b"q");
+    c.quits();
 }
 
 #[test]
@@ -326,7 +353,7 @@ fn the_shell_is_typed_into_put_away_and_outlives_the_cockpit() {
     c.expect(&format!("39 {COLS}"));
     c.keys(STEP_OUT);
     c.expect("TIMELINE");
-    c.quits(b"q");
+    c.quits();
 
     let mut c = sandbox.tall_cockpit();
     c.keys(b"s");
@@ -345,7 +372,7 @@ fn the_shell_is_typed_into_put_away_and_outlives_the_cockpit() {
     c.expect("the shell has ended");
     c.expect("TIMELINE");
     assert_eq!(sandbox.own_tmux(&["list-sessions"]), "");
-    c.quits(b"q");
+    c.quits();
 }
 
 #[test]
@@ -378,7 +405,7 @@ fn stopping_everything_stops_the_shell_even_from_another_cockpit() {
     c.expect("goes to your shell");
     c.keys(STEP_OUT);
     c.expect("? help");
-    c.quits(b"q");
+    c.quits();
     assert!(
         sandbox
             .own_tmux(&["list-sessions"])
@@ -388,7 +415,7 @@ fn stopping_everything_stops_the_shell_even_from_another_cockpit() {
     let mut c = sandbox.tall_cockpit();
     c.keys(b"Q");
     c.expect("Stop the shell and quit?");
-    c.quits(b"y");
+    c.ends_with(b"y");
     assert_eq!(sandbox.own_tmux(&["list-sessions"]), "");
 }
 
@@ -400,7 +427,26 @@ fn an_exit_is_shown_and_typing_stops() {
     c.keys(b"\rexit 7\r");
     c.expect("exit 7");
     c.expect("the agent has exited");
-    c.quits(b"q");
+    c.quits();
+}
+
+#[test]
+fn a_program_that_fills_the_screen_scrolls_itself() {
+    let sandbox = Sandbox::new();
+    let mut c = sandbox.cockpit();
+    c.start_typing("sh");
+    // `cat` has whatever it is sent shown by the terminal.
+    c.keys(b"printf '\\033[?1049h\\033[H\\033[?1003h\\033[?1006hFULL%s\\n' SCREEN; exec cat\r");
+    c.wheel_over("FULLSCREEN");
+    c.expect("^[[<64;1;1M");
+    // From the fleet too, and by the page.
+    c.keys(b"\r");
+    c.keys(STEP_OUT);
+    c.expect("? help");
+    c.keys(b"\x1b[6~");
+    c.expect("^[[<65;");
+    assert!(!c.grid.contents().contains("nothing to scroll"));
+    c.quits();
 }
 
 #[test]
@@ -417,7 +463,7 @@ fn a_session_in_the_users_own_tmux_can_be_seen_and_typed_into() {
         "/usr/bin/env",
         "sh",
         "-c",
-        "echo THEIR-PANE; exec cat",
+        "printf 'THEIR-PANE\\n\\033[?1000h\\033[?1006h'; exec cat",
     ]);
     let pid = sandbox.users_tmux(&["list-panes", "-a", "-F", "#{pane_pid}"]);
     let registry = sandbox.dir.join(".claude/sessions");
@@ -438,6 +484,9 @@ fn a_session_in_the_users_own_tmux_can_be_seen_and_typed_into() {
         s.matches("hi there; pasted").count() == 2
     });
     c.keys(STEP_OUT);
+    // It asked for the mouse, so the wheel is its own.
+    c.wheel_over("THEIR-PANE");
+    c.expect("^[[<64;1;1M");
 
     // It is not Armada's to resize, nor to stop a process that is no agent.
     let size = sandbox.users_tmux(&["list-panes", "-a", "-F", "#{pane_width}x#{pane_height}"]);
@@ -447,7 +496,7 @@ fn a_session_in_the_users_own_tmux_can_be_seen_and_typed_into() {
 
     sandbox.users_tmux(&["kill-server"]);
     c.expect("No agents yet");
-    c.quits(b"q");
+    c.quits();
 }
 
 #[test]
@@ -515,7 +564,7 @@ fn a_session_started_elsewhere_stops_only_when_confirmed() {
     std::thread::sleep(Duration::from_millis(1200));
     let screen = sandbox.users_tmux(&["capture-pane", "-p"]);
     assert!(screen.contains("SHELL-IS-BACK"), "{screen}");
-    c.quits(b"q");
+    c.quits();
 }
 
 #[test]
@@ -529,8 +578,8 @@ fn without_tmux_quitting_asks_first() {
     c.keys(STEP_OUT);
     c.expect("new");
     c.keys(b"q");
-    c.expect("will stop");
-    c.quits(b"y");
+    c.expect("1 running without tmux will stop.");
+    c.ends_with(b"y");
 }
 
 #[test]
@@ -558,7 +607,7 @@ fn every_terminal_can_be_watched_at_once_and_reached_from_there() {
     c.expect("other-42");
     c.keys(b"\x1b[C\x1b");
     c.expect("FLEET");
-    c.quits(b"q");
+    c.quits();
 }
 
 #[test]
@@ -598,7 +647,7 @@ fn changes_in_the_project_are_shown_with_their_diffs() {
     c.expect("+three");
     c.keys(b"\x1b");
     c.expect("FLEET");
-    c.quits(b"q");
+    c.quits();
 }
 
 #[test]
@@ -616,7 +665,7 @@ fn a_session_is_found_by_name_and_mouse_reports_never_reach_it() {
     });
     c.keys(STEP_OUT);
     c.expect("FLEET");
-    c.quits(b"q");
+    c.quits();
 }
 
 #[test]
@@ -665,7 +714,7 @@ fn a_session_started_from_a_path_takes_keys_at_once_and_its_text_can_be_copied()
     c.keys(b"clear; pwd\r");
     c.expect("elsewhere/cove");
     c.keys(STEP_OUT);
-    c.quits(b"q");
+    c.quits();
 }
 
 #[test]
@@ -738,7 +787,7 @@ fn a_session_can_have_a_worktree_of_its_own() {
     c.expect("its worktree stays: 1 change not committed");
     c.expect("No agents yet");
     assert!(trees.join("demo-tide/pearl").exists());
-    c.quits(b"q");
+    c.quits();
 }
 
 #[test]
@@ -768,5 +817,5 @@ fn settings_apply_while_the_cockpit_runs_and_a_mistake_is_said() {
     c.keys(b"\x1b");
     c.expect("v wall");
     assert!(!armada(&["config"]).status.success());
-    c.quits(b"q");
+    c.quits();
 }

@@ -20,7 +20,9 @@ use crate::clock::Clock;
 use crate::config::Loaded;
 use crate::fleet::{Change, Fleet, Selection, Standing};
 use crate::hooks::{HookEvent, HookServer};
-use crate::input::{ASK_BACKGROUND, Input, Key, KeyDecoder, Mouse, MouseAction, Stdin, read_stdin};
+use crate::input::{
+    self, ASK_BACKGROUND, Input, Key, KeyDecoder, Mouse, MouseAction, Stdin, read_stdin,
+};
 use crate::ledger::Ledger;
 use crate::locate::Place;
 use crate::marked::{Marked, Source, Stage};
@@ -157,7 +159,8 @@ pub enum Confirm {
     /// Stop everything Armada started, and quit. The shell is part of that, if
     /// there is one.
     StopAll { shell: bool },
-    /// Quit, which ends sessions that run directly under the cockpit.
+    /// Quit. That ends only what runs directly under the cockpit, but one key
+    /// is easily pressed by mistake.
     Quit,
     /// Dismiss a session, and remove the worktree made for it.
     Dismiss(Box<Parting>),
@@ -987,11 +990,57 @@ impl App {
         };
         let half = (view.rows / 2).max(1) as isize;
         let lines = if up { half } else { -half };
+        if self.pass_wheel(shell, None, lines) {
+            return;
+        }
         if shell {
             self.scroll_shell(lines);
         } else {
             self.scroll(lines);
         }
+    }
+
+    /// Turn the wheel in the shell or the selected session, over `place` on
+    /// screen or else in its middle, if the program there wants the mouse. Those
+    /// that fill the screen keep their own history, and tmux has none of it.
+    fn pass_wheel(&mut self, shell: bool, place: Option<Position>, lines: isize) -> bool {
+        let source = match self.fleet.selection() {
+            _ if shell => Source::Shell,
+            Some(key) => Source::Session(key.clone()),
+            None => return false,
+        };
+        let back = match &self.shell {
+            Some(open) if shell => open.back,
+            _ => self.back,
+        };
+        let Some(grid) = self.grid_of(&source).filter(|_| back == 0) else {
+            return false;
+        };
+        let area = ui::screen_area(self, self.area(), &source);
+        let turn = grid.read(|screen| {
+            let at = match (area, place) {
+                (Some(area), Some(place)) => ui::cell_at(screen, area, place),
+                _ => (screen.size().0 / 2, screen.size().1 / 2),
+            };
+            input::wheel(screen, lines > 0, at)
+        });
+        let Some(turn) = turn else { return false };
+        self.marked = None;
+        let bytes = turn.repeat((lines.abs() / NOTCH).max(1) as usize);
+        match source {
+            Source::Shell => {
+                if let Some(shell) = &mut self.shell {
+                    shell.write(&bytes);
+                }
+            }
+            Source::Session(Selection::Owned(id)) => self.fleet.write_input(&id, &bytes),
+            Source::Session(key) => {
+                if let (Some(target), Some(lens)) = (self.lens_target(&key), &self.lens) {
+                    lens.send(&target.server, &target.pane, vec![KeyInput::Raw(bytes)]);
+                }
+            }
+        }
+        true
     }
 
     fn scroll_shell(&mut self, lines: isize) {
@@ -1267,14 +1316,6 @@ impl App {
         if let Some(id) = self.fleet.selected_id() {
             let view = self.view();
             self.fleet.resize_one(&id, view);
-        }
-    }
-
-    fn quit(&mut self) {
-        if self.bound_to_cockpit() > 0 {
-            self.mode = Mode::Confirm(Confirm::Quit);
-        } else {
-            self.should_quit = true;
         }
     }
 
@@ -1658,16 +1699,16 @@ impl App {
 
     fn perform(&mut self, command: Command) {
         match command {
-            Command::Quit => self.quit(),
+            Command::Quit => self.mode = Mode::Confirm(Confirm::Quit),
             Command::StopAll => {
                 // Another cockpit may have started it.
                 let shell =
                     self.shell.is_some() || self.fleet.server().is_some_and(shell::is_running);
-                if self.fleet.running() > 0 || shell {
-                    self.mode = Mode::Confirm(Confirm::StopAll { shell });
+                self.mode = Mode::Confirm(if self.fleet.running() > 0 || shell {
+                    Confirm::StopAll { shell }
                 } else {
-                    self.should_quit = true;
-                }
+                    Confirm::Quit
+                });
             }
             Command::New => self.ask_what_to_start(None),
             Command::NewHere => {
@@ -1826,6 +1867,8 @@ impl App {
         self.status = None;
         if step != 0 {
             return match hit {
+                Hit::Terminal | Hit::Shell
+                    if self.pass_wheel(hit == Hit::Shell, Some(place), -step * NOTCH) => {}
                 Hit::Terminal => self.scroll(-step * NOTCH),
                 Hit::Shell => self.scroll_shell(-step * NOTCH),
                 Hit::Diff => self.scroll_diff(step * NOTCH),
