@@ -22,7 +22,7 @@ jobs:
     # Backstop against a reader-path hang regression taking CI down with it.
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
