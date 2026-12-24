@@ -82,6 +82,16 @@ pub fn inside(pane: Rect) -> Rect {
     pane.inner(ratatui::layout::Margin::new(1, 1))
 }
 
+/// The space under a rule: what [`inside`] gives, and the row below, as there is
+/// no border there.
+pub fn strip_inside(strip: Rect) -> Rect {
+    let inner = inside(strip);
+    Rect {
+        height: strip.height.saturating_sub(1),
+        ..inner
+    }
+}
+
 /// The same, a column in from either side, for words rather than a screen.
 pub fn padded(pane: Rect) -> Rect {
     pane.inner(ratatui::layout::Margin::new(2, 1))

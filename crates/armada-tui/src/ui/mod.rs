@@ -23,7 +23,7 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 
 use crate::app::{App, Mode};
 use crate::fleet::{Row, Selection, Standing};
@@ -96,7 +96,9 @@ fn draw_cockpit(frame: &mut Frame, at: &Areas, app: &App) {
         draw_selected(frame, area, app);
     }
     if let Some(area) = at.details {
-        details::draw(frame, area, app);
+        let row = app.fleet().selected_row();
+        let told = row.is_some_and(|row| fleet::tells_all(at.fleet, app, &row));
+        details::draw(frame, area, app, told);
     }
 }
 
@@ -146,6 +148,19 @@ fn below_bar(area: Rect) -> Rect {
     }
 }
 
+/// A rule with a name on it, over what it names. Only terminals and dialogs
+/// have a whole border, so that they stand out from what is said about them.
+///
+/// Its text starts where it would inside a border.
+fn ruled<'a>(theme: &Theme, mut title: Line<'a>, lit: bool) -> Block<'a> {
+    let style = if lit { theme.accent() } else { theme.line() };
+    title.spans.insert(0, Span::styled("─", style));
+    Block::new()
+        .borders(Borders::TOP)
+        .border_style(style)
+        .title(title)
+}
+
 /// A pane with a name. The one that the keyboard is in is lit.
 fn pane<'a>(theme: &Theme, title: impl Into<Line<'a>>, lit: bool) -> Block<'a> {
     Block::bordered()
@@ -162,12 +177,12 @@ fn heading(theme: &Theme, name: &str, lit: bool) -> Line<'static> {
 
 /// The mark for what a session is doing. It turns while the session works.
 fn mark(app: &App, row: &Row) -> Span<'static> {
-    const TURNING: [&str; 8] = ["⠋", "⠙", "⠸", "⠴", "⠦", "⠇", "⠏", "⠹"];
+    const TURNING: [&str; 4] = ["◐", "◓", "◑", "◒"];
     let theme = app.theme();
     let turning = TURNING[app.beat() % TURNING.len()];
     match row.standing {
         Standing::NeedsYou => Span::styled("●", theme.alert()),
-        Standing::Working if row.observed => Span::styled(turning, theme.accent()),
+        Standing::Working if row.observed => Span::styled(turning, theme.text()),
         Standing::Working => Span::styled(turning, theme.faint()),
         Standing::Idle => Span::styled("○", theme.faint()),
         Standing::Ended => Span::styled("×", theme.faint()),
@@ -215,11 +230,6 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let mut left = vec![Span::styled(" ARMADA ", theme.badge())];
     let mut say = |text: String, style| left.push(Span::styled(format!("   {text}"), style));
 
-    match fleet.total() {
-        0 => say("no agents".into(), theme.faint()),
-        1 => say("1 agent".into(), theme.text()),
-        n => say(format!("{n} agents"), theme.text()),
-    }
     // The number that matters when you are supervising rather than watching.
     match fleet.count(Standing::NeedsYou) {
         0 => {}
@@ -228,7 +238,12 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     }
     match fleet.count(Standing::Working) {
         0 => {}
-        n => say(format!("{n} working"), theme.accent()),
+        n => say(format!("{n} working"), theme.text()),
+    }
+    match fleet.total() {
+        0 => say("no agents".into(), theme.faint()),
+        1 => say("1 agent".into(), theme.faint()),
+        n => say(format!("{n} agents"), theme.faint()),
     }
 
     // Each of these means the cockpit is less than it appears to be. Saying
@@ -250,16 +265,12 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let total: u64 = hours.iter().sum();
     let mut right = Vec::new();
     if total > 0 {
-        right.push(vec![Span::styled(text::sparkline(&hours), theme.accent())]);
+        right.push(vec![Span::styled(text::sparkline(&hours), theme.faint())]);
         right.push(vec![
             Span::styled(format!("  {}", compact(total)), theme.strong()),
-            Span::styled(" tokens written in 24h", theme.faint()),
+            Span::styled(" tokens written in 24h ", theme.faint()),
         ]);
     }
-    right.push(vec![Span::styled(
-        format!("   {} ", app.clock().time(app.now())),
-        theme.strong(),
-    )]);
     frame.render_widget(spread(left, right, area.width), area);
 }
 
@@ -360,15 +371,15 @@ fn draw_hint(frame: &mut Frame, area: Rect, app: &App) {
     let Mode::Timeline(selected) = app.mode() else {
         return;
     };
-    let block = pane(theme, heading(theme, "EVENT", false), false);
+    let block = ruled(theme, heading(theme, "EVENT", false), false);
     let text = app.timeline().latest().nth(*selected).map(|e| &*e.text);
     frame.render_widget(
         Paragraph::new(text.unwrap_or("Nothing has happened yet."))
             .style(theme.text())
-            .wrap(Wrap { trim: true })
-            .block(block),
-        area,
+            .wrap(Wrap { trim: true }),
+        layout::strip_inside(area),
     );
+    frame.render_widget(block, area);
 }
 
 /// Who a screen belongs to: its mark, name and agent.

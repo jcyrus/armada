@@ -1,24 +1,24 @@
- ARMADA    5 age╭ HELP ────────────────────────────────────────╮          12:00
-╭ FLEET ────────│ ^]     while typing: back to the fleet       │───────────────╮
-│ NEEDS YOU 1   │ n      start a session                       │               │
-│▌● reef        │ N      start another in its directory        │        claude │
-│▌  wants to use│ ⏎      type into the selected session        │--nocapt… tmux │
-│               │ z      zoom it to the whole screen           │               │
-│ WORKING 1     │ g      go to the next that needs you         │               │
-│ ⠋ harbour     │ w      watch every terminal at once          │         codex │
-│   Bash: pnpm b│ f      changed files and their diffs         │          tmux │
-│               │ t      timeline of every agent               │               │
-│ IDLE 3        │ i      details of the selected session       │               │
-│ ○ lagoon      │ /      filter the fleet                      │           agy │
-│   no recent st│ ^P     find a session or command             │          tmux │
-│ ○ a-name-that-│ j ↓    select the next session               │        claude │
-│   no recent st│ k ↑    select the previous session           │     elsewhere │
-│ ○ 潮汐        │ PgUp   scroll back                           │         codex │
-│   no recent st│ PgDn   scroll forward                        │          tmux │
-│               │ x      stop the selected session             │               │
-│               │ d      dismiss a finished session            │               │
-│               │ m      mouse on or off in Armada             │               │
-│               │ ?      help                                  │               │
-│               │ q      quit, leaving agents running          │               │
-╰ + new session │ Q      stop every agent and quit             │───────────────╯
+ ARMADA    ● 1 n╭ HELP ────────────────────────────────────────╮ written in 24h
+─ FLEET ────────│ ^]     while typing: back to the fleet       │────────────────
+  NEEDS YOU 1   │ n      start a session                       │
+ ▌● reef        │ N      start another in its directory        │        claude
+ ▌  wants to use│ ⏎      type into the selected session        │--nocapt… tmux
+                │ z      zoom it to the whole screen           │
+  WORKING 1     │ g      go to the next that needs you         │
+  ◐ harbour     │ w      watch every terminal at once          │         codex
+    Bash: pnpm b│ f      changed files and their diffs         │          tmux
+                │ t      timeline of every agent               │
+  IDLE 3        │ i      details of the selected session       │
+  ○ lagoon      │ /      filter the fleet                      │           agy
+    no recent st│ ^P     find a session or command             │          tmux
+  ○ a-name-that-│ j ↓    select the next session               │        claude
+    no recent st│ k ↑    select the previous session           │     elsewhere
+  ○ 潮汐        │ PgUp   scroll back                           │         codex
+    no recent st│ PgDn   scroll forward                        │          tmux
+                │ x      stop the selected session             │
+                │ d      dismiss a finished session            │
+                │ m      mouse on or off in Armada             │
+                │ ?      help                                  │
+                │ q      quit, leaving agents running          │
+  + new session │ Q      stop every agent and quit             │
  Esc close      ╰──────────────────────────────────────────────╯

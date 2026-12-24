@@ -8,7 +8,7 @@ use ratatui::widgets::Paragraph;
 use super::details::{branch, file_line, nothing};
 use super::layout::{inside, padded, scrolled_to};
 use super::text::clip_path;
-use super::{Hit, heading, pane};
+use super::{Hit, heading, pane, ruled};
 use crate::app::{App, Files};
 
 /// The list, when there is room for it, and the diff.
@@ -34,8 +34,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, files: &Files) {
     let chosen = changes.and_then(|c| c.files.get(files.selected));
 
     if let (Some(list), Some(changes)) = (list, changes) {
-        let block = pane(theme, heading(theme, "CHANGED FILES", true), true)
-            .title(branch(theme, changes, 20).right_aligned());
+        let mut branch = branch(theme, changes, 20);
+        branch.push_span(Span::styled("─", theme.accent()));
+        let block =
+            ruled(theme, heading(theme, "CHANGED FILES", true), true).title(branch.right_aligned());
         frame.render_widget(block, list);
         let inner = inside(list);
         let height = usize::from(inner.height);
@@ -97,7 +99,7 @@ fn diff_line<'a>(app: &App, line: &'a str) -> Line<'a> {
         _ if PREAMBLE.iter().any(|p| line.starts_with(p)) => theme.faint(),
         Some('+') => theme.good(),
         Some('-') => theme.bad(),
-        Some('@') => theme.accent(),
+        Some('@') => theme.strong(),
         _ => theme.text(),
     };
     Line::styled(line, style)
