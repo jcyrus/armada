@@ -21,9 +21,10 @@
 
 # Keys for moving around the fleet: a single character, or ^ and a letter for
 # Ctrl. Enter, the arrows, PgUp and PgDn always work. While you type into a
-# session, every key but Ctrl-] goes to the agent.
+# session, every key but Ctrl-] and Ctrl-\ goes to the agent.
 [keys]
 #new = "n"
+#new-here = "N"
 #needs-you = "g"
 #wall = "w"
 #files = "f"

@@ -9,6 +9,7 @@
 
 mod app;
 mod asking;
+mod clipboard;
 mod clock;
 mod config;
 mod fleet;
@@ -17,6 +18,7 @@ mod input;
 mod install;
 mod ledger;
 mod locate;
+mod marked;
 mod notify;
 mod palette;
 mod recent;
@@ -69,9 +71,11 @@ OPTIONS:
     -V, --version   Show version
 
 KEYS, unless config.toml says otherwise:
-    n         start a session (pick a directory, confirm the command)
+    n         start a session (pick an agent and a directory, or type a path)
+    N         start another in the selected session's directory
     j / k     move the selection
-    Enter     type into the selected session; Ctrl-] steps back out
+    Enter     type into the selected session; Ctrl-] steps back out, and
+              Ctrl-\\ goes on to the next session waiting on you
     z         the same, with the whole screen
     PgUp/PgDn scroll back (with Shift while typing into a session)
     g         jump to the next session waiting on you
@@ -80,7 +84,7 @@ KEYS, unless config.toml says otherwise:
     t         timeline of what every agent did
     i         details of the selected session
     /         filter the list; Ctrl-P finds any session or command
-    m         turn the mouse off or on, to select text with the terminal's own
+    m         turn the mouse off or on, to have the terminal's own selection
     ?         every key, on screen
     x         stop the selected session, after asking
     d         dismiss a finished session from the list
@@ -88,7 +92,8 @@ KEYS, unless config.toml says otherwise:
     Q         stop every session Armada started, and quit
 
 MOUSE:
-    click to select, click a terminal to type into it, wheel to scroll
+    click to select, click a terminal to type into it, wheel to scroll,
+    drag over a terminal to copy text from it
 
 ENVIRONMENT:
     NO_COLOR      set to draw without colour

@@ -1,4 +1,4 @@
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +15,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Position, Rect};
 
+use crate::clipboard;
 use crate::clock::Clock;
 use crate::config::Loaded;
 use crate::fleet::{Change, Fleet, Selection, Standing};
@@ -22,6 +23,7 @@ use crate::hooks::{HookEvent, HookServer};
 use crate::input::{Input, Key, KeyDecoder, Mouse, MouseAction, Stdin, read_stdin};
 use crate::ledger::Ledger;
 use crate::locate::Place;
+use crate::marked::{Marked, Stage};
 use crate::notify::{self, News, Notifier};
 use crate::palette::{self, Command, Keys, Palette};
 use crate::recent;
@@ -30,7 +32,7 @@ use crate::spawn::{Outcome, SpawnPrompt};
 use crate::survey::{Finding, Survey};
 use crate::terminal::{Tui, set_mouse};
 use crate::timeline::{Entry, Kind, Timeline, describe};
-use crate::ui::{self, Hit, layout, theme::Theme};
+use crate::ui::{self, Hit, SpawnHit, layout, theme::Theme};
 
 /// The shortest gap between two frames. A flood of agent output is drawn at
 /// this rate however fast it arrives.
@@ -70,6 +72,8 @@ enum Wake {
     Repo(RepoEvent),
     /// How asking a session to stop went.
     Ended(String),
+    /// Text was to be copied, and whether a program here took it.
+    Copied(String, bool),
 }
 
 /// Step back out of an agent's terminal. Ctrl-] — the telnet escape.
@@ -77,6 +81,9 @@ enum Wake {
 /// Deliberately not Ctrl-C: that belongs to the agent. A supervisor that
 /// swallowed it could not be used to interrupt anything.
 const STEP_OUT: u8 = 0x1d;
+
+/// Go on typing into the next session that needs you. Ctrl-\, beside it.
+const SWITCH: u8 = 0x1c;
 
 /// Names Armada's own tmux server, so that a test or a second setup can have
 /// one apart. `off` runs agents directly under the cockpit instead.
@@ -181,6 +188,10 @@ pub struct App {
     back: usize,
     /// What `back` applies to. Moving on to another session starts it afresh.
     back_of: Option<Selection>,
+    /// Text of the selected session marked with the mouse.
+    marked: Option<Marked>,
+    /// Whether what is copied goes to the clipboard.
+    clipboard: bool,
     /// The hook endpoint supervised sessions report to. `None` if it could not
     /// be bound — the cockpit still works, with inferred states only.
     hooks: Option<HookServer>,
@@ -201,6 +212,7 @@ impl App {
         app.clock = Clock::new(SystemTime::now());
         app.rules = crate::risk::Rules::load();
         app.ledger = Ledger::open();
+        app.clipboard = true;
 
         // Hooks are what turn guessed states into observed ones. If the
         // endpoint cannot be bound the cockpit still runs — it just goes back
@@ -259,6 +271,8 @@ impl App {
             zoomed: false,
             back: 0,
             back_of: None,
+            marked: None,
+            clipboard: false,
             hooks: None,
             ledger: None,
             rules: crate::risk::Rules::defaults(),
@@ -283,6 +297,11 @@ impl App {
     }
 
     #[cfg(test)]
+    pub fn ask(&mut self, prompt: SpawnPrompt) {
+        self.mode = Mode::Spawn(Box::new(prompt));
+    }
+
+    #[cfg(test)]
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
     }
@@ -302,6 +321,10 @@ impl App {
     /// Lines scrolled back from the selected session's live screen.
     pub fn back(&self) -> usize {
         self.back
+    }
+
+    pub fn marked(&self) -> Option<&Marked> {
+        self.marked.as_ref()
     }
 
     pub fn theme(&self) -> &Theme {
@@ -535,7 +558,22 @@ impl App {
             self.maybe_notify(&change);
             self.note(|line| line.record(change, now));
         }
-        changed
+        changed | self.check_marked()
+    }
+
+    /// Forget marked text that is not on screen any more. Returns whether it was.
+    fn check_marked(&mut self) -> bool {
+        let Some(marked) = &self.marked else {
+            return false;
+        };
+        let holds = self.fleet.selection() == Some(&marked.key)
+            && self.screen(&marked.key).is_some_and(|grid| {
+                marked.stage != Stage::Copied || grid.read(|live| marked.holds(live))
+            });
+        if !holds {
+            self.marked = None;
+        }
+        !holds
     }
 
     /// Add to the timeline, without what somebody is reading moving under them.
@@ -696,6 +734,7 @@ impl App {
             }
             Wake::Repo(event) => self.on_repo(event),
             Wake::Ended(message) => self.status = Some(message),
+            Wake::Copied(text, taken) => self.copied(&text, taken)?,
             // These come round every second or so, mostly with nothing new.
             // `Fleet::tick` sees what has changed its standing, and the rest
             // can wait for the next regular frame.
@@ -732,11 +771,13 @@ impl App {
         if let Key::Mouse(mouse) = event.key {
             return self.on_mouse(mouse);
         }
+        self.marked = None;
         if !matches!(self.mode, Mode::Focus(_)) {
             return self.on_key(&event.key);
         }
         match &event.key {
             _ if event.bytes == [STEP_OUT] => self.step_out(),
+            _ if event.bytes == [SWITCH] => self.switch(),
             // A garbled mouse report. The agent never asked for one.
             Key::Other if event.bytes.starts_with(b"\x1b[<") => {}
             Key::ShiftPageUp => self.scroll_page(true),
@@ -744,6 +785,8 @@ impl App {
             _ => {
                 // Typing is about the live screen, so return to it.
                 self.back = 0;
+                // Read by now, and it would hide the keys that lead out.
+                self.status = None;
                 self.type_into_selected(event);
             }
         }
@@ -779,6 +822,7 @@ impl App {
             self.status = Some("scrolling back needs tmux".into());
             return;
         }
+        self.marked = None;
         self.back = self.back.saturating_add_signed(lines);
     }
 
@@ -897,6 +941,61 @@ impl App {
         }
     }
 
+    /// Go on typing, into the next session that needs you.
+    fn switch(&mut self) {
+        let here = self.fleet.selection().cloned();
+        let asks = self.fleet.selected_row().map(|r| r.standing) == Some(Standing::NeedsYou);
+        if self.fleet.count(Standing::NeedsYou) == usize::from(asks) {
+            self.status = Some("nothing else is waiting on you".into());
+            return;
+        }
+        let zoomed = self.zoomed;
+        self.step_out();
+        self.fleet.select_next_needing_attention();
+        if self.fleet.selection() == here.as_ref() {
+            // The others are filtered out, but need you just as much.
+            self.fleet.set_filter(String::new());
+            self.fleet.select_next_needing_attention();
+        }
+        self.status = None;
+        self.focus(zoomed);
+    }
+
+    /// Copy what has been marked.
+    fn copy(&mut self) {
+        let text = self.marked.as_ref().map(Marked::text);
+        let Some(text) = text.filter(|t| !t.is_empty()) else {
+            self.marked = None;
+            return;
+        };
+        if !self.clipboard {
+            return;
+        }
+        let tx = self.waker.clone();
+        std::thread::spawn(move || {
+            let taken = clipboard::copy(&text);
+            drop(tx.send(Wake::Copied(text, taken)));
+        });
+    }
+
+    /// Say what became of it, having asked the terminal if nothing here could
+    /// help. That is asked from here so as not to land in the midst of a frame.
+    fn copied(&mut self, text: &str, taken: bool) -> io::Result<()> {
+        let lines = match text.lines().count() {
+            1 => "1 line".into(),
+            n => format!("{n} lines"),
+        };
+        self.status = Some(if taken {
+            format!("copied {lines}")
+        } else {
+            let mut stdout = io::stdout();
+            stdout.write_all(clipboard::request(text).as_bytes())?;
+            stdout.flush()?;
+            format!("sent {lines} to your terminal's clipboard")
+        });
+        Ok(())
+    }
+
     /// Size the selected session to where it is drawn. Panes in somebody else's
     /// tmux are never resized: they may be open there too.
     fn fit_selected(&mut self) {
@@ -953,17 +1052,10 @@ impl App {
 
     fn on_key(&mut self, key: &Key) {
         match &mut self.mode {
-            Mode::Spawn(prompt) => match prompt.on_key(key) {
-                Outcome::Pending => {}
-                Outcome::Cancelled => {
-                    self.mode = Mode::Fleet;
-                    self.status = None;
-                }
-                Outcome::Launch { cwd, command } => {
-                    self.mode = Mode::Fleet;
-                    self.launch(&cwd, &command);
-                }
-            },
+            Mode::Spawn(prompt) => {
+                let outcome = prompt.on_key(key);
+                self.on_spawn(outcome);
+            }
             Mode::Confirm(what) => {
                 let what = what.clone();
                 self.mode = Mode::Fleet;
@@ -1004,15 +1096,48 @@ impl App {
         }
     }
 
+    fn on_spawn(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Pending => {}
+            Outcome::Cancelled => {
+                self.mode = Mode::Fleet;
+                self.status = None;
+            }
+            Outcome::Launch { cwd, command } => {
+                self.mode = Mode::Fleet;
+                self.launch(&cwd, &command);
+            }
+        }
+    }
+
+    /// Ask what to start and where, offering `first` before anywhere else.
+    fn ask_what_to_start(&mut self, first: Option<PathBuf>) {
+        let mut likely = recent::read();
+        for row in self.fleet.rows() {
+            if let Some(cwd) = row.cwd.filter(|cwd| cwd.is_dir())
+                && !likely.iter().any(|dir| dir == cwd)
+            {
+                likely.push(cwd.to_path_buf());
+            }
+        }
+        let candidates = SpawnPrompt::discover(&likely, &self.config.config.projects);
+        let prompt = SpawnPrompt::new(candidates, crate::spawn::installed())
+            .starting_with(self.config.config.agent)
+            .starting_in(first);
+        self.status = None;
+        self.mode = Mode::Spawn(Box::new(prompt));
+    }
+
+    /// Start a session and type into it.
     fn launch(&mut self, cwd: &std::path::Path, command: &str) {
         match self.fleet.spawn(cwd, command) {
             Ok(id) => {
                 recent::remember(cwd);
-                self.status = Some(format!("started {command} in {}", cwd.display()));
                 let started = self.fleet.get(&id).and_then(|s| s.session_id.as_deref());
                 if let (Some(survey), Some(id)) = (&self.survey, started) {
                     survey.watch(id);
                 }
+                self.focus(false);
             }
             Err(e) => self.status = Some(format!("spawn failed: {e}")),
         }
@@ -1124,12 +1249,11 @@ impl App {
                     self.should_quit = true;
                 }
             }
-            Command::New => {
-                let candidates =
-                    SpawnPrompt::discover(&recent::read(), &self.config.config.projects);
-                let prompt = SpawnPrompt::new(candidates, crate::spawn::installed_agents())
-                    .starting_with(self.config.config.agent);
-                self.mode = Mode::Spawn(Box::new(prompt));
+            Command::New => self.ask_what_to_start(None),
+            Command::NewHere => {
+                let row = self.fleet.selected_row();
+                let here = row.and_then(|r| r.cwd).filter(|cwd| cwd.is_dir());
+                self.ask_what_to_start(here.map(Into::into));
             }
             Command::Next => self.fleet.select_next(),
             Command::Previous => self.fleet.select_prev(),
@@ -1226,11 +1350,39 @@ impl App {
         let place = Position::new(mouse.column, mouse.row);
         let step: isize = match mouse.action {
             MouseAction::Other => return,
+            MouseAction::Drag => return self.on_drag(place),
+            MouseAction::Release => return self.on_release(),
             MouseAction::Click => 0,
             MouseAction::WheelUp => -1,
             MouseAction::WheelDown => 1,
         };
-        match self.mode {
+        if step == 0 {
+            self.marked = None;
+        } else if self
+            .marked
+            .as_ref()
+            .is_some_and(|m| m.stage != Stage::Copied)
+        {
+            // What is being marked stays where it is.
+            return;
+        }
+        let area = self.area();
+        match &mut self.mode {
+            Mode::Spawn(prompt) if step == 0 => {
+                let outcome = match ui::spawn_hit(area, prompt, place) {
+                    Some(SpawnHit::Directory(i)) => prompt.pick_dir(i),
+                    hit => {
+                        match hit {
+                            Some(SpawnHit::Agent(i)) => prompt.pick_agent(i),
+                            Some(SpawnHit::Resume) => prompt.toggle_resume(),
+                            Some(SpawnHit::Field(field)) => prompt.edit(field),
+                            _ => {}
+                        }
+                        Outcome::Pending
+                    }
+                };
+                return self.on_spawn(outcome);
+            }
             Mode::Spawn(_) | Mode::Palette(_) if step != 0 => {
                 return self.on_key(if step < 0 { &Key::Up } else { &Key::Down });
             }
@@ -1273,7 +1425,13 @@ impl App {
                     self.focus(false);
                 }
             }
-            Hit::Terminal if !matches!(self.mode, Mode::Focus(_)) => self.focus(false),
+            Hit::Terminal => self.press(place),
+            Hit::New => {
+                if matches!(self.mode, Mode::Focus(_)) {
+                    self.step_out();
+                }
+                self.ask_what_to_start(None);
+            }
             Hit::Event(i) => {
                 if matches!(self.mode, Mode::Focus(_)) {
                     self.step_out();
@@ -1292,7 +1450,51 @@ impl App {
                 }
                 self.open_files(i);
             }
-            Hit::Terminal | Hit::Diff => {}
+            Hit::Diff => {}
+        }
+    }
+
+    /// The button went down on the selected session's screen. Whether that is a
+    /// click or the start of marking text shows when it moves or comes up.
+    fn press(&mut self, place: Position) {
+        let area = ui::screen_area(self, self.area()).filter(|a| a.contains(place));
+        let key = self.fleet.selection().cloned();
+        let grid = key.as_ref().and_then(|key| self.screen(key));
+        let (Some(area), Some(key), Some(grid)) = (area, key, grid) else {
+            return self.click_terminal();
+        };
+        let screen = grid.read(|screen| screen.clone());
+        let at = ui::cell_at(&screen, area, place);
+        self.marked = Some(Marked::new(key, screen, at));
+    }
+
+    fn click_terminal(&mut self) {
+        if !matches!(self.mode, Mode::Focus(_)) {
+            self.focus(false);
+        }
+    }
+
+    fn on_drag(&mut self, place: Position) {
+        let area = ui::screen_area(self, self.area());
+        if let (Some(area), Some(marked)) = (area, &mut self.marked)
+            && marked.stage != Stage::Copied
+        {
+            let to = ui::cell_at(&marked.screen, area, place);
+            marked.drag(to);
+        }
+    }
+
+    fn on_release(&mut self) {
+        match self.marked.as_mut() {
+            Some(marked) if marked.stage == Stage::Dragging => {
+                marked.stage = Stage::Copied;
+                self.copy();
+            }
+            Some(marked) if marked.stage == Stage::Pressed => {
+                self.marked = None;
+                self.click_terminal();
+            }
+            _ => {}
         }
     }
 

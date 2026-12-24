@@ -52,17 +52,17 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Ask for clicks and the wheel, or stop asking. While it is on, selecting text
-/// takes Shift or Option, depending on the terminal.
+/// Ask for clicks, drags and the wheel, or stop asking. While it is on, the
+/// terminal's own selection takes Shift or Option, depending on the terminal.
 ///
 /// Not crossterm's own command for it, which also asks to be told of every
-/// movement.
+/// movement, whether a button is held or not.
 pub fn set_mouse(on: bool) -> io::Result<()> {
     let mut stdout = io::stdout();
     stdout.write_all(if on {
-        b"\x1b[?1000h\x1b[?1006h"
+        b"\x1b[?1002h\x1b[?1006h"
     } else {
-        b"\x1b[?1006l\x1b[?1000l"
+        b"\x1b[?1006l\x1b[?1002l"
     })?;
     stdout.flush()
 }

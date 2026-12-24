@@ -1,0 +1,24 @@
+ ARMADA    5 agents   ● 1 needs you   1 working                           12:00
+╭ FLEET ───────────────────────────────────────────────────────────────────────╮
+│ NEEDS YOU 1                                                                  │
+╭ START A SESSION ─────────────────────────────────────────────────────────────╮
+│ with  claude   codex   agy   zsh  [ ] continue last session                  │
+│ run  claude                                                                  │
+│ dir  ▏ part of a name, or a path from / or ~                                 │
+│                                                                              │
+│ ▌ /work/reef                                                                 │
+│   /work/harbour                                                              │
+│   /work/lagoon/deep                                                          │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰ + new session n ─────────────────────────────────────────────────────────────╯
+ type to filter   ⏎ start   Esc cancel   ↑↓ directory   ←→ agent

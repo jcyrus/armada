@@ -8,10 +8,25 @@ use unicode_width::UnicodeWidthStr;
 
 use super::layout::{inside, scrolled_to};
 use super::text::{clip, fit};
-use super::{heading, mark, pane, summary};
+use super::{Hit, heading, mark, pane, summary};
 use crate::app::{App, Mode};
 use crate::fleet::{Row, Selection, Standing};
 use crate::palette::Command;
+
+/// What starts a session when clicked. It sits in the border, where it takes no
+/// room from the list.
+const NEW: &str = " + new session ";
+
+fn new_at(area: Rect, app: &App) -> Option<Rect> {
+    let key = app.keys().hint(&Command::New);
+    let width = (NEW.width() + key.width() + 1) as u16;
+    (area.width >= width + 2 && area.height >= 2).then(|| Rect {
+        x: area.x + 1,
+        y: area.bottom() - 1,
+        width,
+        height: 1,
+    })
+}
 
 /// One line of the list.
 enum Entry<'a> {
@@ -61,7 +76,14 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             theme.accent(),
         ));
     }
-    let block = pane(theme, name, !matches!(app.mode(), Mode::Focus(_)));
+    let mut block = pane(theme, name, !matches!(app.mode(), Mode::Focus(_)));
+    if new_at(area, app).is_some() {
+        let key = app.keys().hint(&Command::New);
+        block = block.title_bottom(Line::from(vec![
+            Span::styled(NEW, theme.strong()),
+            Span::styled(format!("{key} "), theme.accent()),
+        ]));
+    }
     let inner = inside(area);
     frame.render_widget(block, area);
 
@@ -166,7 +188,10 @@ fn line<'a>(app: &App, entry: &Entry<'a>, width: usize) -> Line<'a> {
     }
 }
 
-pub fn hit(area: Rect, app: &App, place: Position) -> Option<Selection> {
+pub fn hit(area: Rect, app: &App, place: Position) -> Option<Hit> {
+    if new_at(area, app).is_some_and(|at| at.contains(place)) {
+        return Some(Hit::New);
+    }
     let inner = inside(area);
     if !inner.contains(place) {
         return None;
@@ -176,7 +201,7 @@ pub fn hit(area: Rect, app: &App, place: Position) -> Option<Selection> {
     let entries = entries(&rows, height);
     let top = top(&entries, app.fleet().selection(), height);
     match entries.get(top + usize::from(place.y - inner.y))? {
-        Entry::Name(row) | Entry::Summary(row) => Some(row.key.clone()),
+        Entry::Name(row) | Entry::Summary(row) => Some(Hit::Session(row.key.clone())),
         _ => None,
     }
 }

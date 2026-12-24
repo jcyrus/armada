@@ -1,14 +1,14 @@
 //! What is drawn over everything else: questions, and things to choose from.
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use super::layout::{centred, inside, scrolled_to};
 use super::text::{clip, clip_path, fit, home_relative};
-use super::{details, heading, pane};
+use super::{SpawnHit, details, heading, pane};
 use crate::app::{App, Confirm, Mode};
 use crate::palette::{Command, Palette};
 use crate::spawn::{Field, SpawnPrompt};
@@ -30,6 +30,11 @@ fn open(frame: &mut Frame, app: &App, at: Rect, name: &str) -> Rect {
     frame.render_widget(Clear, at);
     frame.render_widget(Block::new().style(theme.base()), at);
     frame.render_widget(pane(theme, heading(theme, name, true), true), at);
+    within(at)
+}
+
+/// The space for words inside a box.
+fn within(at: Rect) -> Rect {
     let inner = inside(at);
     Rect {
         x: inner.x + 1,
@@ -149,7 +154,9 @@ fn help(frame: &mut Frame, area: Rect, app: &App) {
     let mut more = vec![
         about("^]", theme.accent(), "while typing: back to the fleet"),
         about("⇧PgUp", theme.accent(), "while typing: scroll back"),
+        about("^\\", theme.accent(), "while typing: next that needs you"),
         about("click", theme.accent(), "select, or type into a terminal"),
+        about("drag", theme.accent(), "copy text from a terminal"),
         Line::default(),
         about("●", theme.alert(), "asks for something, or finished"),
         about("⠋", theme.accent(), "working, as it reports"),
@@ -173,7 +180,7 @@ fn help(frame: &mut Frame, area: Rect, app: &App) {
         (88, lines.len().max(more.len()) as u16 + 2)
     } else {
         // The way back out matters most, and the rest can be read elsewhere.
-        more.truncate(2);
+        more.truncate(1);
         lines.splice(0..0, more.drain(..));
         (48, lines.len() as u16 + 2)
     };
@@ -188,10 +195,24 @@ fn help(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-fn spawn(frame: &mut Frame, area: Rect, app: &App, prompt: &SpawnPrompt) {
-    let theme = app.theme();
-    let at = centred(area, 84, area.height * 6 / 10);
-    let inner = open(frame, app, at, "START A SESSION");
+/// Where the parts of the question of what to start go.
+struct SpawnAreas {
+    all: Rect,
+    /// One for each agent offered, then the choice to continue.
+    agents: Vec<Rect>,
+    resume: Rect,
+    run: Rect,
+    dir: Rect,
+    list: Rect,
+    /// The first directory shown.
+    top: usize,
+}
+
+const WITH: &str = "with ";
+const RESUME: &str = "[ ] continue last session";
+
+fn spawn_areas(area: Rect, prompt: &SpawnPrompt) -> SpawnAreas {
+    let all = centred(area, 84, area.height * 6 / 10);
     let [with, run, dir, _, list] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
@@ -199,22 +220,81 @@ fn spawn(frame: &mut Frame, area: Rect, app: &App, prompt: &SpawnPrompt) {
         Constraint::Length(1),
         Constraint::Min(0),
     ])
-    .areas(inner);
+    .areas(within(all));
 
-    let mut agents = vec![Span::styled("with ", theme.faint())];
-    for agent in prompt.agents() {
-        let name = format!(" {agent} ");
-        agents.push(if prompt.agent() == Some(agent) {
-            Span::styled(name, theme.badge())
+    let mut x = with.x.saturating_add(WITH.width() as u16);
+    let mut next = |width: usize| {
+        let width = width as u16;
+        let at = Rect { x, width, ..with }.intersection(with);
+        x = x.saturating_add(width + 1);
+        at
+    };
+    let agents = prompt
+        .agents()
+        .iter()
+        .map(|a| next(a.width() + 2))
+        .collect();
+    let resume = next(if prompt.can_resume() {
+        RESUME.width()
+    } else {
+        0
+    });
+    let n = prompt.visible().len();
+    SpawnAreas {
+        all,
+        agents,
+        resume,
+        run,
+        dir,
+        list,
+        top: scrolled_to(prompt.selected_index(), n, list.height.into()),
+    }
+}
+
+/// What is at this place while choosing what to start.
+pub fn spawn_hit(area: Rect, prompt: &SpawnPrompt, place: Position) -> Option<SpawnHit> {
+    let at = spawn_areas(area, prompt);
+    if let Some(i) = at.agents.iter().position(|a| a.contains(place)) {
+        return Some(SpawnHit::Agent(i));
+    }
+    if at.list.contains(place) {
+        let i = at.top + usize::from(place.y - at.list.y);
+        return (i < prompt.visible().len()).then_some(SpawnHit::Directory(i));
+    }
+    [
+        (at.resume, SpawnHit::Resume),
+        (at.run, SpawnHit::Field(Field::Command)),
+        (at.dir, SpawnHit::Field(Field::Directory)),
+    ]
+    .into_iter()
+    .find_map(|(at, hit)| at.contains(place).then_some(hit))
+}
+
+fn spawn(frame: &mut Frame, area: Rect, app: &App, prompt: &SpawnPrompt) {
+    let theme = app.theme();
+    let at = spawn_areas(area, prompt);
+    let inner = open(frame, app, at.all, "START A SESSION");
+    let (run, dir, list, top) = (at.run, at.dir, at.list, at.top);
+
+    let with = Rect {
+        height: inner.height.min(1),
+        ..inner
+    };
+    frame.render_widget(Line::styled(WITH, theme.faint()), with);
+    for (agent, at) in prompt.agents().iter().zip(at.agents) {
+        let style = if prompt.agent() == Some(agent) {
+            theme.badge()
         } else {
-            Span::styled(name, theme.agent(agent))
-        });
-        agents.push(Span::raw(" "));
+            theme.agent(agent)
+        };
+        frame.render_widget(Line::styled(format!(" {agent} "), style), at);
     }
-    if prompt.resumes() {
-        agents.push(Span::styled(" continuing its last session", theme.text()));
-    }
-    frame.render_widget(Line::from(agents), with);
+    let (resume, style) = if prompt.resumes() {
+        (RESUME.replace("[ ]", "[x]"), theme.strong())
+    } else {
+        (RESUME.to_string(), theme.faint())
+    };
+    frame.render_widget(Line::styled(resume, style), at.resume);
 
     let field = |name, text: &str, which| {
         let active = prompt.field() == which;
@@ -226,12 +306,18 @@ fn spawn(frame: &mut Frame, area: Rect, app: &App, prompt: &SpawnPrompt) {
         ])
     };
     frame.render_widget(field("run  ", prompt.command(), Field::Command), run);
-    frame.render_widget(field("dir  ", prompt.filter(), Field::Directory), dir);
+    let mut typed = field("dir  ", prompt.filter(), Field::Directory);
+    if prompt.filter().is_empty() {
+        typed.push_span(Span::styled(
+            " part of a name, or a path from / or ~",
+            theme.faint(),
+        ));
+    }
+    frame.render_widget(typed, dir);
 
     let visible = prompt.visible();
     let (width, height) = (usize::from(list.width), usize::from(list.height));
     let selected = prompt.selected_index();
-    let top = scrolled_to(selected, visible.len(), height);
     let mut lines: Vec<Line> = visible
         .iter()
         .enumerate()

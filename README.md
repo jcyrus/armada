@@ -14,7 +14,7 @@ start sessions of its own, and it finds the ones you started elsewhere.
 - **Fleet:** Claude Code, Codex and Antigravity (`agy`) sessions anywhere on the machine, alongside
   the ones Armada started, with a count of how many need you.
 - **Live terminals:** see a session in full colour and type into it without leaving Armada, both
-  for sessions it started and for ones already in your tmux.
+  for sessions it started and for ones already in your tmux. Drag over one to copy text.
 - **The whole picture:** full screen shows the fleet, the selected terminal, its details and changed
   files, and a timeline of what every agent did. `w` shows every terminal at once.
 - **Changed files:** what is modified in the session's repository, with diffs. Files the agent
@@ -30,14 +30,31 @@ start sessions of its own, and it finds the ones you started elsewhere.
 | Key | |
 |---|---|
 | `Enter`, `z` | type into the selected session, or do so on the whole screen; `Ctrl-]` steps back out |
+| `Ctrl-\` | while typing: go on to the next session that needs you |
 | `g` | go to the next session that needs you |
 | `w` `f` `t` `i` | every terminal, changed files, timeline, details |
 | `/`, `Ctrl-P` | filter the fleet, or find any session or command |
-| `n` `x` | start a session, stop one |
+| `n` `N` `x` | start a session, start another in the same directory, stop one |
 | `?` | all the keys |
 
 The mouse works too: click to select, click a terminal to type into it, and use the wheel to scroll.
-Press `m` to hand the mouse back to your terminal when you want to select text.
+
+### Starting a session
+
+Press `n`, or click `+ new session` under the fleet. Choose Claude Code, Codex, Antigravity or your
+shell, then a directory: type part of its name, or a path starting with `/` or `~` for one that is
+not listed, which `Tab` completes. The keyboard goes straight into the new session.
+
+### Copying text
+
+Drag over a terminal. The text is copied when you let go, while typing as well as from the fleet, and
+never includes the panes beside it. To copy something older, scroll back to it first; a selection
+covers one screen.
+
+Over SSH the text is sent to your own terminal's clipboard (OSC 52), which your terminal has to
+allow. If Armada itself runs in tmux there, that needs `set -g set-clipboard on`.
+
+Press `m` to hand the mouse back to your terminal and use its own selection instead.
 
 The layout follows the size of the window: below 90 columns one pane at a time, from 90 the fleet
 beside a terminal, from 180 the details as well, and from 36 rows the timeline underneath. Colours
