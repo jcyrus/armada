@@ -77,7 +77,7 @@ KEYS, unless config.toml says otherwise:
     /         filter the list; Ctrl-P finds any session or command
     m         turn the mouse off or on, to select text with the terminal's own
     ?         every key, on screen
-    x         stop the selected session
+    x         stop the selected session, after asking
     d         dismiss a finished session from the list
     q, ^C     quit; sessions keep running
     Q         stop every session Armada started, and quit

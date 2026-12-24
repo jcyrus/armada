@@ -253,14 +253,82 @@ fn a_session_in_the_users_own_tmux_can_be_seen_and_typed_into() {
     });
     c.keys(STEP_OUT);
 
-    // It is not Armada's to resize or stop.
+    // It is not Armada's to resize, nor to stop a process that is no agent.
     let size = sandbox.users_tmux(&["list-panes", "-a", "-F", "#{pane_width}x#{pane_height}"]);
     assert_eq!(size, "70x12");
     c.keys(b"x");
-    c.expect("not started by Armada");
+    c.expect("cannot tell which process");
 
     sandbox.users_tmux(&["kill-server"]);
     c.expect("No agents yet");
+    c.quits(b"q");
+}
+
+#[test]
+fn a_session_started_elsewhere_stops_only_when_confirmed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new();
+    // An agent that takes over the screen and the mouse, and gives neither back.
+    let agent = sandbox.dir.join("claude");
+    let script = "#!/bin/sh\nprintf '\\033[?1049h\\033[?1000hAGENT-HERE'\n\
+                  while :; do sleep 0.1; done\n";
+    std::fs::write(&agent, script).unwrap();
+    std::fs::set_permissions(&agent, PermissionsExt::from_mode(0o755)).unwrap();
+    let shell = format!(
+        "'{}' & echo $! > '{}'; wait; sleep 1; echo SHELL-IS-BACK; exec cat",
+        agent.display(),
+        sandbox.dir.join("pid").display()
+    );
+    sandbox.users_tmux(&[
+        "new-session",
+        "-d",
+        "-x",
+        "70",
+        "-y",
+        "12",
+        "--",
+        "sh",
+        "-c",
+        &shell,
+    ]);
+    let started = Instant::now();
+    let pid = loop {
+        let pid = std::fs::read_to_string(sandbox.dir.join("pid")).unwrap_or_default();
+        if !pid.trim().is_empty() {
+            break pid.trim().to_string();
+        }
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let registry = sandbox.dir.join(".claude/sessions");
+    std::fs::create_dir_all(&registry).unwrap();
+    std::fs::write(
+        registry.join("1.json"),
+        format!(r#"{{"pid":{pid},"sessionId":"abc","cwd":"/x/theirs","kind":"interactive"}}"#),
+    )
+    .unwrap();
+    let mut c = sandbox.cockpit();
+    c.expect("AGENT-HERE");
+
+    c.keys(b"x");
+    c.expect("Stop theirs (claude)?");
+    c.keys(b"n");
+    c.expect_gone("SURE?");
+    c.expect("AGENT-HERE");
+
+    c.keys(b"x");
+    c.expect("SURE?");
+    c.keys(b"y");
+    c.expect("stopped theirs");
+    c.expect("No agents yet");
+    // Only the agent has gone, and what it had taken is back.
+    let format = "#{alternate_on} #{mouse_any_flag}";
+    let state = sandbox.users_tmux(&["list-panes", "-a", "-F", format]);
+    assert_eq!(state, "0 0");
+    std::thread::sleep(Duration::from_millis(1200));
+    let screen = sandbox.users_tmux(&["capture-pane", "-p"]);
+    assert!(screen.contains("SHELL-IS-BACK"), "{screen}");
     c.quits(b"q");
 }
 

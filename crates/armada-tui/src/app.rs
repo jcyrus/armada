@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
+use armada_adapter::system::Running;
 use armada_core::Geometry;
 use armada_pty::SharedGrid;
 use armada_tmux::{KeyInput, Lens, LensEvent, Server, Target};
@@ -48,6 +49,9 @@ const DIFF_AGE: Duration = Duration::from_secs(3);
 /// How far one notch of the wheel moves.
 const NOTCH: isize = 3;
 
+/// How long an agent may take to exit once asked.
+const ENDING: Duration = Duration::from_secs(8);
+
 /// How long a lone ESC may be the start of a longer sequence.
 const ESCAPE_WAIT: Duration = Duration::from_millis(50);
 
@@ -64,6 +68,8 @@ enum Wake {
     Survey(Finding),
     Lens(LensEvent),
     Repo(RepoEvent),
+    /// How asking a session to stop went.
+    Ended(String),
 }
 
 /// Step back out of an agent's terminal. Ctrl-] — the telnet escape.
@@ -112,14 +118,26 @@ pub struct Files {
 }
 
 /// Something worth a second keystroke.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirm {
-    /// Stop the selected session.
-    Kill,
+    /// Stop a session that Armada started.
+    Kill(Selection),
+    /// Stop a session that somebody started elsewhere.
+    End(Box<Ending>),
     /// Stop everything Armada started, and quit.
     StopAll,
     /// Quit, which ends sessions that run directly under the cockpit.
     Quit,
+}
+
+/// Which session is to end. All of it is settled before asking, so that a yes
+/// can only be to what the question said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ending {
+    pub label: String,
+    pub agent: &'static str,
+    pub working: bool,
+    process: Running,
 }
 
 pub struct App {
@@ -677,6 +695,7 @@ impl App {
                 return Ok(false);
             }
             Wake::Repo(event) => self.on_repo(event),
+            Wake::Ended(message) => self.status = Some(message),
             // These come round every second or so, mostly with nothing new.
             // `Fleet::tick` sees what has changed its standing, and the rest
             // can wait for the next regular frame.
@@ -895,9 +914,30 @@ impl App {
         }
     }
 
+    /// Ask a session Armada did not start to exit. It may take its time, so
+    /// that is waited for elsewhere.
+    fn end(&mut self, ending: Ending) {
+        self.status = Some(format!("stopping {}…", ending.label));
+        let tx = self.waker.clone();
+        std::thread::spawn(move || {
+            let Ending { label, agent, .. } = &ending;
+            let stopped = ending.process.stop(agent, ENDING);
+            drop(tx.send(Wake::Ended(if stopped {
+                format!("stopped {label}")
+            } else {
+                format!("{label} did not stop; try in its own terminal")
+            })));
+        });
+    }
+
     fn confirmed(&mut self, what: Confirm) {
         match what {
-            Confirm::Kill => {
+            // Another session may have taken its place while the question stood.
+            Confirm::Kill(key) if !self.fleet.select(&key) => {
+                self.status = Some("that session is gone".into());
+            }
+            Confirm::End(ending) => self.end(*ending),
+            Confirm::Kill(_) => {
                 if let Some(id) = self.fleet.kill_selected() {
                     let label = self.fleet.get(&id).map(|s| s.label.clone());
                     self.status = Some(format!("stopped {}", label.unwrap_or_default()));
@@ -925,7 +965,7 @@ impl App {
                 }
             },
             Mode::Confirm(what) => {
-                let what = *what;
+                let what = what.clone();
                 self.mode = Mode::Fleet;
                 if matches!(key, Key::Char('y' | 'Y')) {
                     self.confirmed(what);
@@ -1099,19 +1139,29 @@ impl App {
                 }
             }
             Command::Stop => {
-                // Killing somebody else's session from a list is not something
-                // that should be one keystroke away.
                 if let Some(external) = self.fleet.selected_external() {
-                    self.status = Some(format!(
-                        "{} was not started by Armada — stop it in its own terminal{}",
-                        external.label,
-                        external
-                            .pid
-                            .map(|p| format!(" (pid {p})"))
-                            .unwrap_or_default()
-                    ));
-                } else if self.fleet.selected_id().is_some() {
-                    self.mode = Mode::Confirm(Confirm::Kill);
+                    let process = external
+                        .pid
+                        .and_then(|pid| Running::find(pid, external.agent));
+                    let row = self.fleet.selected_row();
+                    match process {
+                        Some(process) => {
+                            self.mode = Mode::Confirm(Confirm::End(Box::new(Ending {
+                                label: external.label.clone(),
+                                agent: external.agent,
+                                working: row.is_some_and(|r| r.standing == Standing::Working),
+                                process,
+                            })));
+                        }
+                        None => {
+                            self.status = Some(format!(
+                                "cannot tell which process {} is; stop it in its own terminal",
+                                external.label
+                            ));
+                        }
+                    }
+                } else if let Some(key @ Selection::Owned(_)) = self.fleet.selection().cloned() {
+                    self.mode = Mode::Confirm(Confirm::Kill(key));
                 } else {
                     self.status = Some("no session selected".into());
                 }

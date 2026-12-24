@@ -5,9 +5,10 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Whether a process exists.
 pub fn is_alive(pid: i32) -> bool {
@@ -15,6 +16,78 @@ pub fn is_alive(pid: i32) -> bool {
         // Not being allowed to signal it still means that it is there.
         rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH)
     })
+}
+
+/// One particular process, still told apart if its number is used again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Running {
+    pid: i32,
+    started: String,
+    tty: Option<String>,
+}
+
+impl Running {
+    /// The process `pid`, if it is one that runs `program`. What an agent wrote
+    /// down about itself can outlive it, so the number alone is not enough.
+    pub fn find(pid: i32, program: &str) -> Option<Self> {
+        let fields = ["-o", "tty=,lstart=,args=", "-p", &pid.to_string()];
+        Self::parse(pid, &output("ps", fields), program)
+    }
+
+    fn parse(pid: i32, line: &str, program: &str) -> Option<Self> {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        // The start is a date in five words. The program comes after it, or
+        // after the interpreter that runs it.
+        let (tty, started, args) = (fields.first()?, fields.get(1..6)?, &fields[6..]);
+        let named = |arg: &&str| Path::new(arg).file_name().is_some_and(|n| n == program);
+        args.iter().take(2).any(named).then(|| Self {
+            pid,
+            started: started.join(" "),
+            tty: tty_path(tty),
+        })
+    }
+
+    /// Ask it to exit, and wait until it has. Returns whether it did.
+    ///
+    /// It is never forced to. Codex exits without giving its terminal back, so
+    /// that is done here: otherwise a shell is left behind on a dead screen,
+    /// with every move of the mouse typed into it.
+    pub fn stop(&self, program: &str, patience: Duration) -> bool {
+        if Self::find(self.pid, program).as_ref() != Some(self) {
+            return !is_alive(self.pid);
+        }
+        let Some(pid) = rustix::process::Pid::from_raw(self.pid) else {
+            return false;
+        };
+        if rustix::process::kill_process(pid, rustix::process::Signal::TERM).is_err() {
+            return !is_alive(self.pid);
+        }
+        let asked = Instant::now();
+        while is_alive(self.pid) {
+            if asked.elapsed() > patience {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Some(tty) = &self.tty {
+            give_back(Path::new(tty));
+        }
+        true
+    }
+}
+
+/// Put a terminal back as a shell expects it: no mouse or focus reports, plain
+/// keys, the normal screen, and a cursor. None of it matters to a terminal that
+/// is in order already, or that closed with the agent.
+fn give_back(tty: &Path) {
+    use rustix::fs::{Mode, OFlags};
+
+    const PLAIN: &[u8] =
+        b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[<u\x1b[?1049l\x1b[?25h";
+    let flags = OFlags::WRONLY | OFlags::NOCTTY | OFlags::NONBLOCK;
+    if let Ok(tty) = rustix::fs::open(tty, flags, Mode::empty()) {
+        let _ = std::fs::File::from(tty).write_all(PLAIN);
+    }
 }
 
 /// The terminal device of each process that has one, as tmux writes it.
@@ -195,6 +268,39 @@ mod tests {
             found,
             [(10, "/x/aaa.lock".into()), (20, "/x/bbb.lock".into())]
         );
+    }
+
+    #[test]
+    fn a_process_is_known_by_what_it_runs_and_when_it_started() {
+        let line = |args: &str| format!("ttys005 Thu Dec 24 09:55:00 2026 {args}\n");
+        let found = |args: &str| Running::parse(7, &line(args), "claude");
+        let running = found("/opt/bin/claude --continue").unwrap();
+        assert_eq!(running.tty.as_deref(), Some("/dev/ttys005"));
+        assert_eq!(running.started, "Thu Dec 24 09:55:00 2026");
+        assert!(found("node /usr/bin/claude").is_some());
+        assert!(found("vim -p claude").is_none());
+        assert!(found("claudette").is_none());
+        assert!(Running::parse(7, "", "claude").is_none());
+    }
+
+    #[test]
+    fn only_the_process_that_was_meant_is_stopped() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id() as i32;
+        let sleep = Running::find(pid, "sleep").unwrap();
+        assert!(Running::find(pid, "claude").is_none());
+
+        // The same number, but not the same process.
+        let earlier = Running {
+            started: "Thu Jan 1 00:00:00 1970".into(),
+            ..sleep.clone()
+        };
+        assert!(!earlier.stop("sleep", Duration::ZERO));
+        assert!(child.try_wait().unwrap().is_none(), "left alone");
+
+        let waiting = std::thread::spawn(move || child.wait());
+        assert!(sleep.stop("sleep", Duration::from_secs(5)));
+        assert!(!waiting.join().unwrap().unwrap().success());
     }
 
     #[test]

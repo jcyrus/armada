@@ -84,7 +84,8 @@ Agents you start from Armada run on a tmux server of its own (`tmux -L armada`),
 yours and with its own configuration. Your tmux settings are never read or changed.
 
 For agents already running in *your* tmux, Armada takes pictures of the pane and sends your
-keystrokes to it. It never resizes or stops those panes. Sessions outside tmux are listed, but only
+keystrokes to it. It never resizes those panes. `x` stops an agent there only after you confirm, by
+asking it to exit; the pane and its shell stay. Sessions outside tmux are listed, but only
 their own terminal can show them.
 
 Without tmux, Armada still works, but agents it starts stop when it quits. It says so on screen and

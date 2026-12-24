@@ -16,7 +16,7 @@ use crate::spawn::{Field, SpawnPrompt};
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     match app.mode() {
         Mode::Spawn(prompt) => spawn(frame, area, app, prompt),
-        Mode::Confirm(what) => confirm(frame, area, app, *what),
+        Mode::Confirm(what) => confirm(frame, area, app, what),
         Mode::Palette(palette) => find(frame, area, app, palette),
         Mode::Help => help(frame, area, app),
         Mode::Details => details::draw_alone(frame, centred(area, 62, 32), app),
@@ -38,26 +38,35 @@ fn open(frame: &mut Frame, app: &App, at: Rect, name: &str) -> Rect {
     }
 }
 
-fn confirm(frame: &mut Frame, area: Rect, app: &App, what: Confirm) {
+fn confirm(frame: &mut Frame, area: Rect, app: &App, what: &Confirm) {
     let theme = app.theme();
     let fleet = app.fleet();
     let question = match what {
-        Confirm::Kill => format!(
+        Confirm::Kill(key) => format!(
             "Stop {}?",
-            fleet.selected().map_or("this session", |s| &s.label)
+            fleet.row(key).map_or("this session", |row| row.label)
         ),
+        Confirm::End(ending) => format!("Stop {} ({})?", ending.label, ending.agent),
         Confirm::StopAll => format!("Stop all {} running and quit?", fleet.running()),
         Confirm::Quit => format!(
             "Quit? {} running without tmux will stop.",
             fleet.bound_to_cockpit()
         ),
     };
-    let width = (question.width() as u16 + 6).max(36);
-    let inner = open(frame, app, centred(area, width, 5), "SURE?");
+    // Somebody may be looking at that one in a window of its own.
+    let caution = match what {
+        Confirm::End(ending) if ending.working => {
+            "Not started by Armada, and it is working right now."
+        }
+        Confirm::End(_) => "Not started by Armada. It closes in its own terminal.",
+        _ => "",
+    };
+    let width = question.width().max(caution.width()) as u16 + 6;
+    let inner = open(frame, app, centred(area, width.max(36), 5), "SURE?");
     frame.render_widget(
         Paragraph::new(vec![
             Line::styled(question, theme.strong()),
-            Line::default(),
+            Line::styled(caution, theme.text()),
             Line::from(vec![
                 Span::styled("y", theme.accent()),
                 Span::styled(" yes     ", theme.faint()),
