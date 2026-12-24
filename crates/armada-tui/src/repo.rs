@@ -194,7 +194,8 @@ fn changes(cwd: &Path, fallback: Option<&Path>) -> Changes {
     found
 }
 
-fn parse_status(text: &str) -> (String, Vec<FileChange>) {
+/// The branch and the files `git status --porcelain=v1 -z --branch` tells of.
+pub fn parse_status(text: &str) -> (String, Vec<FileChange>) {
     let mut branch = String::new();
     let mut files = Vec::new();
     let mut fields = text.split('\0');

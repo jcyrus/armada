@@ -1256,6 +1256,20 @@ impl Fleet {
             .count()
     }
 
+    /// Whether a session other than this one is at work somewhere in `dir`.
+    pub fn others_in(&self, dir: &Path, this: &Selection) -> bool {
+        // An agent reports where it is without any links on the way.
+        let real = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        self.all().filter(|key| key != this).any(|key| {
+            self.row(&key).is_some_and(|row| {
+                row.standing != Standing::Ended
+                    && row
+                        .cwd
+                        .is_some_and(|c| c.starts_with(dir) || c.starts_with(&real))
+            })
+        })
+    }
+
     /// Remove finished sessions from the list.
     pub fn dismiss_selected(&mut self) -> Option<VesselId> {
         let id = self.selected_id()?;

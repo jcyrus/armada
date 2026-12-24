@@ -33,6 +33,7 @@ use crate::survey::{Finding, Survey};
 use crate::terminal::{Tui, set_mouse};
 use crate::timeline::{Entry, Kind, Timeline, describe};
 use crate::ui::{self, Hit, SpawnHit, layout, theme::Theme};
+use crate::worktree::{self, Spent};
 
 /// The shortest gap between two frames. A flood of agent output is drawn at
 /// this rate however fast it arrives.
@@ -80,6 +81,13 @@ enum Wake {
         /// The directory it was asked for from.
         from: PathBuf,
         command: String,
+    },
+    /// What a session to be dismissed leaves in its worktree: nothing, or else
+    /// what would be lost.
+    Inspected {
+        key: Selection,
+        label: String,
+        found: Result<Spent, String>,
     },
 }
 
@@ -142,6 +150,16 @@ pub enum Confirm {
     StopAll,
     /// Quit, which ends sessions that run directly under the cockpit.
     Quit,
+    /// Dismiss a session, and remove the worktree made for it.
+    Dismiss(Box<Parting>),
+}
+
+/// A finished session whose worktree can go with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parting {
+    pub key: Selection,
+    pub label: String,
+    pub worktree: Spent,
 }
 
 /// Which session is to end. All of it is settled before asking, so that a yes
@@ -301,6 +319,11 @@ impl App {
     #[cfg(test)]
     pub fn timeline_mut(&mut self) -> &mut Timeline {
         &mut self.timeline
+    }
+
+    #[cfg(test)]
+    pub fn ask_to_confirm(&mut self, what: Confirm) {
+        self.mode = Mode::Confirm(what);
     }
 
     #[cfg(test)]
@@ -751,6 +774,7 @@ impl App {
                 // Offered before the worktree, as it is where most begin.
                 recent::remember(&from);
             }
+            Wake::Inspected { key, label, found } => self.on_inspected(key, label, found),
             Wake::Worktree { made: Err(why), .. } => {
                 self.status = Some(format!("no worktree made: {why}"));
             }
@@ -1066,7 +1090,90 @@ impl App {
                 self.should_quit = true;
             }
             Confirm::Quit => self.should_quit = true,
+            Confirm::Dismiss(parting) => self.part(*parting),
         }
+    }
+
+    /// Take a finished session off the list. One that had a worktree made for it
+    /// has that looked at first, elsewhere, as a large one takes a while.
+    fn dismiss(&mut self) {
+        let ended = self
+            .fleet
+            .selected()
+            .filter(|s| matches!(s.state(), crate::fleet::SessionState::Exited(_)));
+        let Some(session) = ended else {
+            self.status = Some("only finished sessions can be dismissed".into());
+            return;
+        };
+        let key = Selection::Owned(session.id.clone());
+        let label = session.label.clone();
+        let tree = worktree::home().and_then(|home| worktree::around(&session.cwd, &home));
+        let Some(tree) = tree else {
+            self.fleet.dismiss_selected();
+            return;
+        };
+        if self.fleet.others_in(&tree, &key) {
+            self.fleet.dismiss_selected();
+            self.status = Some(format!(
+                "dismissed {label}; another session is in its worktree"
+            ));
+            return;
+        }
+        self.status = Some(format!("looking at the worktree of {label}…"));
+        let tx = self.waker.clone();
+        std::thread::spawn(move || {
+            let found = worktree::inspect(&tree);
+            drop(tx.send(Wake::Inspected { key, label, found }));
+        });
+    }
+
+    fn on_inspected(&mut self, key: Selection, label: String, found: Result<Spent, String>) {
+        // A question must not come up under keys meant for something else.
+        if !matches!(self.mode, Mode::Fleet) || self.fleet.selection() != Some(&key) {
+            self.status = Some(format!("{label} was not dismissed, as you had moved on"));
+            return;
+        }
+        self.status = None;
+        match found {
+            Ok(worktree) => {
+                self.mode = Mode::Confirm(Confirm::Dismiss(Box::new(Parting {
+                    key,
+                    label,
+                    worktree,
+                })));
+            }
+            Err(lost) => {
+                self.fleet.dismiss_selected();
+                self.status = Some(format!("dismissed {label}; its worktree stays: {lost}"));
+            }
+        }
+    }
+
+    /// Dismiss a session and remove its worktree.
+    fn part(&mut self, parting: Parting) {
+        let Parting {
+            key,
+            label,
+            worktree,
+        } = parting;
+        if !self.fleet.select(&key) || self.fleet.dismiss_selected().is_none() {
+            self.status = Some("that session is gone".into());
+            return;
+        }
+        if self.fleet.others_in(&worktree.dir, &key) {
+            self.status = Some(format!(
+                "dismissed {label}; another session is in its worktree"
+            ));
+            return;
+        }
+        self.status = Some(format!("removing the worktree of {label}…"));
+        let tx = self.waker.clone();
+        std::thread::spawn(move || {
+            drop(tx.send(Wake::Ended(match worktree.remove() {
+                Ok(()) => format!("removed the worktree of {label}"),
+                Err(why) => format!("the worktree of {label} was not removed: {why}"),
+            })));
+        });
     }
 
     fn on_key(&mut self, key: &Key) {
@@ -1078,8 +1185,15 @@ impl App {
             Mode::Confirm(what) => {
                 let what = what.clone();
                 self.mode = Mode::Fleet;
-                if matches!(key, Key::Char('y' | 'Y')) {
-                    self.confirmed(what);
+                match (key, what) {
+                    (Key::Char('y' | 'Y'), what) => self.confirmed(what),
+                    // Without what the question was about.
+                    (Key::Char('n' | 'N'), Confirm::Dismiss(parting))
+                        if self.fleet.select(&parting.key) =>
+                    {
+                        self.fleet.dismiss_selected();
+                    }
+                    _ => {}
                 }
             }
             // Handled before decoding got this far.
@@ -1351,8 +1465,8 @@ impl App {
                 if self.fleet.selected_external().is_some() {
                     self.status =
                         Some("discovered sessions disappear on their own when they exit".into());
-                } else if self.fleet.dismiss_selected().is_none() {
-                    self.status = Some("only finished sessions can be dismissed".into());
+                } else {
+                    self.dismiss();
                 }
             }
             Command::Type => self.focus(false),

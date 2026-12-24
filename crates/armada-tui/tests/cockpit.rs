@@ -557,6 +557,30 @@ fn a_session_can_have_a_worktree_of_its_own() {
     open(&mut c, "tide");
     c.expect("there is already a branch tide");
     c.expect("2 agents");
+
+    // The second is selected. With nothing to lose, it can go altogether.
+    let trees = sandbox.dir.join(".armada/worktrees");
+    c.keys(b"\rexit\r");
+    c.expect("the agent has exited");
+    c.keys(b"d");
+    c.expect("Remove the worktree of demo-sh-1 too?");
+    c.keys(b"\x1b");
+    c.expect_gone("Remove the worktree");
+    c.expect("2 agents");
+    c.keys(b"d");
+    c.expect("Remove the worktree of demo-sh-1 too?");
+    c.keys(b"y");
+    c.expect("removed the worktree of demo-sh-1");
+    c.expect("1 agent ");
+    assert!(!trees.join("demo-sh-1").exists());
+
+    // The first has something nobody committed, so only the session goes.
+    c.keys(b"\recho > pearl; exit\r");
+    c.expect("the agent has exited");
+    c.keys(b"d");
+    c.expect("its worktree stays: 1 change not committed");
+    c.expect("No agents yet");
+    assert!(trees.join("demo-tide/pearl").exists());
     c.quits(b"q");
 }
 

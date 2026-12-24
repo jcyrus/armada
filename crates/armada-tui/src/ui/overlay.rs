@@ -9,7 +9,7 @@ use unicode_width::UnicodeWidthStr;
 use super::layout::{centred, inside, scrolled_to};
 use super::text::{clip, clip_path, fit, home_relative};
 use super::{SpawnHit, details, heading, pane};
-use crate::app::{App, Confirm, Mode};
+use crate::app::{App, Confirm, Mode, Parting};
 use crate::palette::{Command, Palette};
 use crate::spawn::{Field, SpawnPrompt};
 
@@ -47,6 +47,7 @@ fn confirm(frame: &mut Frame, area: Rect, app: &App, what: &Confirm) {
     let theme = app.theme();
     let fleet = app.fleet();
     let question = match what {
+        Confirm::Dismiss(parting) => return part(frame, area, app, parting),
         Confirm::Kill(key) => format!(
             "Stop {}?",
             fleet.row(key).map_or("this session", |row| row.label)
@@ -81,6 +82,58 @@ fn confirm(frame: &mut Frame, area: Rect, app: &App, what: &Confirm) {
         ]),
         inner,
     );
+}
+
+/// Whether a session's worktree should go with it, and what that means.
+fn part(frame: &mut Frame, area: Rect, app: &App, parting: &Parting) {
+    let theme = app.theme();
+    let worktree = &parting.worktree;
+    let mut goes = home_relative(&worktree.dir);
+    if let Some(branch) = &worktree.branch {
+        goes.push_str(&format!(", and the branch {branch}"));
+    }
+    let mut lines = vec![
+        Line::styled(
+            format!("Remove the worktree of {} too?", parting.label),
+            theme.strong(),
+        ),
+        Line::styled(goes, theme.text()),
+        Line::styled(
+            "All of it is committed, and the commits are kept elsewhere.",
+            theme.text(),
+        ),
+    ];
+    // Git knows nothing of these, so nobody else is going to mention them.
+    if !worktree.ignored.is_empty() {
+        const NAMED: usize = 3;
+        let mut names = worktree
+            .ignored
+            .iter()
+            .take(NAMED)
+            .cloned()
+            .collect::<Vec<_>>();
+        if worktree.ignored.len() > NAMED {
+            names.push(format!("{} more", worktree.ignored.len() - NAMED));
+        }
+        lines.push(Line::styled(
+            format!("Ignored files go as well: {}", names.join(", ")),
+            theme.alert(),
+        ));
+    }
+    let mut keys = Vec::new();
+    for (key, what) in [
+        ("y", "remove"),
+        ("n", "keep it"),
+        ("any other key", "do nothing"),
+    ] {
+        keys.push(Span::styled(key, theme.accent()));
+        keys.push(Span::styled(format!(" {what}     "), theme.faint()));
+    }
+    lines.push(Line::from(keys));
+    let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 4;
+    let at = centred(area, width, lines.len() as u16 + 2);
+    let inner = open(frame, app, at, "DISMISS");
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn find(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {

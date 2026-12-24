@@ -18,7 +18,7 @@ use ratatui::layout::Position;
 use ratatui::style::{Color, Modifier};
 
 use super::theme::{Depth, Theme};
-use crate::app::{App, Mode};
+use crate::app::{App, Confirm, Mode, Parting};
 use crate::fleet::{Discovered, Selection};
 use crate::hooks::HookEvent;
 use crate::input::KeyDecoder;
@@ -26,6 +26,7 @@ use crate::locate::Place;
 use crate::repo::{Changes, FileChange, RepoEvent};
 use crate::spawn::SpawnPrompt;
 use crate::timeline::{Entry, Kind};
+use crate::worktree::Spent;
 
 const WIDE: (u16, u16) = (233, 48);
 const USUAL: (u16, u16) = (114, 48);
@@ -274,6 +275,16 @@ fn every_other_screen() {
     asking(&mut app);
     keys(&mut app, b"\x17");
     matches("start-worktree", &app, USUAL);
+
+    let mut app = staged(USUAL);
+    let ignored = [".env", "node_modules/", "target/", "a.log", "b.log"];
+    let key = app.fleet().selection().unwrap().clone();
+    app.ask_to_confirm(Confirm::Dismiss(Box::new(Parting {
+        key,
+        label: "reef-claude-1".into(),
+        worktree: Spent::staged("/trees/reef-claude-1", "claude-1", &ignored),
+    })));
+    matches("dismiss", &app, USUAL);
 }
 
 #[test]
