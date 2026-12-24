@@ -1,0 +1,736 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1472 714" width="1472" height="714" font-family="ui-monospace,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="13.3" shape-rendering="crispEdges" xml:space="preserve">
+<rect width="1472" height="714" fill="#0b0f14"/>
+<path fill="#3fd0c4" d="M0 0h64v17h-64z"/>
+<path fill="#08121f" d="M64 0h24v17h-24z"/>
+<path fill="#08121f" d="M88 0h64v17h-64z"/>
+<path fill="#08121f" d="M152 0h24v17h-24z"/>
+<path fill="#08121f" d="M176 0h96v17h-96z"/>
+<path fill="#08121f" d="M272 0h24v17h-24z"/>
+<path fill="#08121f" d="M296 0h72v17h-72z"/>
+<path fill="#08121f" d="M368 0h608v17h-608z"/>
+<path fill="#08121f" d="M976 0h192v17h-192z"/>
+<path fill="#08121f" d="M1168 0h16v17h-16z"/>
+<path fill="#08121f" d="M1184 0h40v17h-40z"/>
+<path fill="#08121f" d="M1224 0h176v17h-176z"/>
+<path fill="#08121f" d="M1400 0h24v17h-24z"/>
+<path fill="#08121f" d="M1424 0h48v17h-48z"/>
+<path fill="#08121f" d="M0 17h304v17h-304z"/>
+<path fill="#08121f" d="M304 17h16v17h-16z"/>
+<path fill="#08121f" d="M320 17h104v17h-104z"/>
+<path fill="#08121f" d="M424 17h24v17h-24z"/>
+<path fill="#08121f" d="M448 17h48v17h-48z"/>
+<path fill="#08121f" d="M496 17h648v17h-648z"/>
+<path fill="#08121f" d="M1144 17h72v17h-72z"/>
+<path fill="#08121f" d="M1216 17h256v17h-256z"/>
+<path fill="#08121f" d="M0 34h8v17h-8z"/>
+<path fill="#08121f" d="M8 34h88v17h-88z"/>
+<path fill="#08121f" d="M96 34h8v17h-8z"/>
+<path fill="#08121f" d="M104 34h192v17h-192z"/>
+<path fill="#08121f" d="M296 34h8v17h-8z"/>
+<path fill="#08121f" d="M304 34h8v17h-8z"/>
+<path fill="#08121f" d="M1128 34h16v17h-16z"/>
+<path fill="#08121f" d="M1144 34h8v17h-8z"/>
+<path fill="#08121f" d="M1152 34h88v17h-88z"/>
+<path fill="#08121f" d="M1240 34h16v17h-16z"/>
+<path fill="#08121f" d="M1256 34h48v17h-48z"/>
+<path fill="#08121f" d="M1304 34h160v17h-160z"/>
+<path fill="#08121f" d="M1464 34h8v17h-8z"/>
+<path fill="#08121f" d="M0 51h8v17h-8z"/>
+<path fill="#12253a" d="M8 51h8v17h-8z"/>
+<path fill="#12253a" d="M16 51h224v17h-224z"/>
+<path fill="#12253a" d="M240 51h48v17h-48z"/>
+<path fill="#12253a" d="M288 51h8v17h-8z"/>
+<path fill="#08121f" d="M296 51h8v17h-8z"/>
+<path fill="#08121f" d="M304 51h8v17h-8z"/>
+<path fill="#08121f" d="M1128 51h16v17h-16z"/>
+<path fill="#08121f" d="M1144 51h8v17h-8z"/>
+<path fill="#08121f" d="M1152 51h136v17h-136z"/>
+<path fill="#08121f" d="M1288 51h176v17h-176z"/>
+<path fill="#08121f" d="M1464 51h8v17h-8z"/>
+<path fill="#08121f" d="M0 68h8v17h-8z"/>
+<path fill="#12253a" d="M8 68h24v17h-24z"/>
+<path fill="#12253a" d="M32 68h224v17h-224z"/>
+<path fill="#12253a" d="M256 68h40v17h-40z"/>
+<path fill="#08121f" d="M296 68h8v17h-8z"/>
+<path fill="#08121f" d="M304 68h8v17h-8z"/>
+<path fill="#08121f" d="M1128 68h16v17h-16z"/>
+<path fill="#08121f" d="M1144 68h320v17h-320z"/>
+<path fill="#08121f" d="M1464 68h8v17h-8z"/>
+<path fill="#08121f" d="M0 85h16v17h-16z"/>
+<path fill="#08121f" d="M16 85h248v17h-248z"/>
+<path fill="#08121f" d="M264 85h24v17h-24z"/>
+<path fill="#08121f" d="M288 85h8v17h-8z"/>
+<path fill="#08121f" d="M296 85h8v17h-8z"/>
+<path fill="#08121f" d="M304 85h8v17h-8z"/>
+<path fill="#08121f" d="M1128 85h16v17h-16z"/>
+<path fill="#08121f" d="M1144 85h8v17h-8z"/>
+<path fill="#08121f" d="M1152 85h232v17h-232z"/>
+<path fill="#08121f" d="M1384 85h80v17h-80z"/>
+<path fill="#08121f" d="M1464 85h8v17h-8z"/>
+<path fill="#08121f" d="M0 102h32v17h-32z"/>
+<path fill="#08121f" d="M32 102h264v17h-264z"/>
+<path fill="#08121f" d="M296 102h8v17h-8z"/>
+<path fill="#08121f" d="M304 102h8v17h-8z"/>
+<path fill="#08121f" d="M1128 102h16v17h-16z"/>
+<path fill="#08121f" d="M1144 102h8v17h-8z"/>
+<path fill="#08121f" d="M1152 102h88v17h-88z"/>
+<path fill="#08121f" d="M1240 102h224v17h-224z"/>
+<path fill="#08121f" d="M1464 102h8v17h-8z"/>
+<path fill="#08121f" d="M0 119h8v17h-8z"/>
+<path fill="#08121f" d="M8 119h288v17h-288z"/>
+<path fill="#08121f" d="M296 119h8v17h-8z"/>
+<path fill="#08121f" d="M304 119h8v17h-8z"/>
+<path fill="#08121f" d="M1128 119h16v17h-16z"/>
+<path fill="#08121f" d="M1144 119h320v17h-320z"/>
+<path fill="#08121f" d="M1464 119h8v17h-8z"/>
+<path fill="#08121f" d="M0 136h80v17h-80z"/>
+<path fill="#08121f" d="M80 136h8v17h-8z"/>
+<path fill="#08121f" d="M88 136h208v17h-208z"/>
+<path fill="#08121f" d="M296 136h8v17h-8z"/>
+<path fill="#08121f" d="M304 136h8v17h-8z"/>
+<path fill="#08121f" d="M1128 136h16v17h-16z"/>
+<path fill="#08121f" d="M1144 136h8v17h-8z"/>
+<path fill="#08121f" d="M1152 136h72v17h-72z"/>
+<path fill="#08121f" d="M1224 136h240v17h-240z"/>
+<path fill="#08121f" d="M1464 136h8v17h-8z"/>
+<path fill="#08121f" d="M0 153h24v17h-24z"/>
+<path fill="#08121f" d="M24 153h224v17h-224z"/>
+<path fill="#08121f" d="M248 153h40v17h-40z"/>
+<path fill="#08121f" d="M288 153h8v17h-8z"/>
+<path fill="#08121f" d="M296 153h8v17h-8z"/>
+<path fill="#08121f" d="M304 153h8v17h-8z"/>
+<path fill="#08121f" d="M1128 153h16v17h-16z"/>
+<path fill="#08121f" d="M1144 153h8v17h-8z"/>
+<path fill="#08121f" d="M1152 153h72v17h-72z"/>
+<path fill="#08121f" d="M1224 153h88v17h-88z"/>
+<path fill="#08121f" d="M1312 153h104v17h-104z"/>
+<path fill="#08121f" d="M1416 153h48v17h-48z"/>
+<path fill="#08121f" d="M1464 153h8v17h-8z"/>
+<path fill="#08121f" d="M0 170h32v17h-32z"/>
+<path fill="#08121f" d="M32 170h224v17h-224z"/>
+<path fill="#08121f" d="M256 170h40v17h-40z"/>
+<path fill="#08121f" d="M296 170h8v17h-8z"/>
+<path fill="#08121f" d="M304 170h8v17h-8z"/>
+<path fill="#08121f" d="M1128 170h16v17h-16z"/>
+<path fill="#08121f" d="M1144 170h8v17h-8z"/>
+<path fill="#08121f" d="M1152 170h72v17h-72z"/>
+<path fill="#08121f" d="M1224 170h48v17h-48z"/>
+<path fill="#08121f" d="M1272 170h56v17h-56z"/>
+<path fill="#08121f" d="M1328 170h40v17h-40z"/>
+<path fill="#08121f" d="M1368 170h64v17h-64z"/>
+<path fill="#08121f" d="M1432 170h32v17h-32z"/>
+<path fill="#08121f" d="M1464 170h8v17h-8z"/>
+<path fill="#08121f" d="M0 187h24v17h-24z"/>
+<path fill="#08121f" d="M24 187h216v17h-216z"/>
+<path fill="#08121f" d="M240 187h48v17h-48z"/>
+<path fill="#08121f" d="M288 187h8v17h-8z"/>
+<path fill="#08121f" d="M296 187h8v17h-8z"/>
+<path fill="#08121f" d="M304 187h8v17h-8z"/>
+<path fill="#08121f" d="M1128 187h16v17h-16z"/>
+<path fill="#08121f" d="M1144 187h8v17h-8z"/>
+<path fill="#08121f" d="M1152 187h72v17h-72z"/>
+<path fill="#08121f" d="M1224 187h192v17h-192z"/>
+<path fill="#08121f" d="M1416 187h48v17h-48z"/>
+<path fill="#08121f" d="M1464 187h8v17h-8z"/>
+<path fill="#08121f" d="M0 204h32v17h-32z"/>
+<path fill="#08121f" d="M32 204h224v17h-224z"/>
+<path fill="#08121f" d="M256 204h40v17h-40z"/>
+<path fill="#08121f" d="M296 204h8v17h-8z"/>
+<path fill="#08121f" d="M304 204h8v17h-8z"/>
+<path fill="#08121f" d="M1128 204h16v17h-16z"/>
+<path fill="#08121f" d="M1144 204h320v17h-320z"/>
+<path fill="#08121f" d="M1464 204h8v17h-8z"/>
+<path fill="#08121f" d="M0 221h8v17h-8z"/>
+<path fill="#08121f" d="M8 221h288v17h-288z"/>
+<path fill="#08121f" d="M296 221h8v17h-8z"/>
+<path fill="#08121f" d="M304 221h8v17h-8z"/>
+<path fill="#08121f" d="M1128 221h16v17h-16z"/>
+<path fill="#08121f" d="M1144 221h8v17h-8z"/>
+<path fill="#08121f" d="M1152 221h72v17h-72z"/>
+<path fill="#08121f" d="M1224 221h112v17h-112z"/>
+<path fill="#08121f" d="M1336 221h72v17h-72z"/>
+<path fill="#08121f" d="M1408 221h24v17h-24z"/>
+<path fill="#08121f" d="M1432 221h32v17h-32z"/>
+<path fill="#08121f" d="M1464 221h8v17h-8z"/>
+<path fill="#08121f" d="M0 238h8v17h-8z"/>
+<path fill="#08121f" d="M8 238h56v17h-56z"/>
+<path fill="#08121f" d="M64 238h232v17h-232z"/>
+<path fill="#08121f" d="M296 238h8v17h-8z"/>
+<path fill="#08121f" d="M304 238h8v17h-8z"/>
+<path fill="#08121f" d="M1128 238h16v17h-16z"/>
+<path fill="#08121f" d="M1144 238h8v17h-8z"/>
+<path fill="#08121f" d="M1152 238h72v17h-72z"/>
+<path fill="#08121f" d="M1224 238h112v17h-112z"/>
+<path fill="#08121f" d="M1336 238h24v17h-24z"/>
+<path fill="#08121f" d="M1360 238h24v17h-24z"/>
+<path fill="#08121f" d="M1384 238h80v17h-80z"/>
+<path fill="#08121f" d="M1464 238h8v17h-8z"/>
+<path fill="#08121f" d="M0 255h16v17h-16z"/>
+<path fill="#08121f" d="M16 255h8v17h-8z"/>
+<path fill="#08121f" d="M24 255h224v17h-224z"/>
+<path fill="#08121f" d="M248 255h40v17h-40z"/>
+<path fill="#08121f" d="M288 255h8v17h-8z"/>
+<path fill="#08121f" d="M296 255h8v17h-8z"/>
+<path fill="#08121f" d="M304 255h8v17h-8z"/>
+<path fill="#08121f" d="M1128 255h16v17h-16z"/>
+<path fill="#08121f" d="M1144 255h8v17h-8z"/>
+<path fill="#08121f" d="M1152 255h72v17h-72z"/>
+<path fill="#08121f" d="M1224 255h112v17h-112z"/>
+<path fill="#08121f" d="M1336 255h8v17h-8z"/>
+<path fill="#08121f" d="M1344 255h16v17h-16z"/>
+<path fill="#08121f" d="M1360 255h104v17h-104z"/>
+<path fill="#08121f" d="M1464 255h8v17h-8z"/>
+<path fill="#08121f" d="M0 272h32v17h-32z"/>
+<path fill="#08121f" d="M32 272h224v17h-224z"/>
+<path fill="#08121f" d="M256 272h40v17h-40z"/>
+<path fill="#08121f" d="M296 272h8v17h-8z"/>
+<path fill="#08121f" d="M304 272h8v17h-8z"/>
+<path fill="#08121f" d="M1128 272h16v17h-16z"/>
+<path fill="#08121f" d="M1144 272h8v17h-8z"/>
+<path fill="#08121f" d="M1152 272h72v17h-72z"/>
+<path fill="#08121f" d="M1224 272h240v17h-240z"/>
+<path fill="#08121f" d="M1464 272h8v17h-8z"/>
+<path fill="#08121f" d="M0 289h16v17h-16z"/>
+<path fill="#08121f" d="M16 289h8v17h-8z"/>
+<path fill="#08121f" d="M24 289h240v17h-240z"/>
+<path fill="#08121f" d="M264 289h24v17h-24z"/>
+<path fill="#08121f" d="M288 289h8v17h-8z"/>
+<path fill="#08121f" d="M296 289h8v17h-8z"/>
+<path fill="#08121f" d="M304 289h8v17h-8z"/>
+<path fill="#08121f" d="M1128 289h16v17h-16z"/>
+<path fill="#08121f" d="M1144 289h320v17h-320z"/>
+<path fill="#08121f" d="M1464 289h8v17h-8z"/>
+<path fill="#08121f" d="M0 306h32v17h-32z"/>
+<path fill="#08121f" d="M32 306h224v17h-224z"/>
+<path fill="#08121f" d="M256 306h40v17h-40z"/>
+<path fill="#08121f" d="M296 306h8v17h-8z"/>
+<path fill="#08121f" d="M304 306h8v17h-8z"/>
+<path fill="#08121f" d="M1128 306h16v17h-16z"/>
+<path fill="#08121f" d="M1144 306h320v17h-320z"/>
+<path fill="#08121f" d="M1464 306h8v17h-8z"/>
+<path fill="#08121f" d="M0 323h8v17h-8z"/>
+<path fill="#08121f" d="M8 323h288v17h-288z"/>
+<path fill="#08121f" d="M296 323h8v17h-8z"/>
+<path fill="#08121f" d="M304 323h8v17h-8z"/>
+<path fill="#08121f" d="M1128 323h16v17h-16z"/>
+<path fill="#08121f" d="M1144 323h320v17h-320z"/>
+<path fill="#08121f" d="M1464 323h8v17h-8z"/>
+<path fill="#08121f" d="M0 340h8v17h-8z"/>
+<path fill="#08121f" d="M8 340h288v17h-288z"/>
+<path fill="#08121f" d="M296 340h8v17h-8z"/>
+<path fill="#08121f" d="M304 340h8v17h-8z"/>
+<path fill="#08121f" d="M1128 340h16v17h-16z"/>
+<path fill="#08121f" d="M1144 340h320v17h-320z"/>
+<path fill="#08121f" d="M1464 340h8v17h-8z"/>
+<path fill="#08121f" d="M0 357h8v17h-8z"/>
+<path fill="#08121f" d="M8 357h288v17h-288z"/>
+<path fill="#08121f" d="M296 357h8v17h-8z"/>
+<path fill="#08121f" d="M304 357h8v17h-8z"/>
+<path fill="#08121f" d="M1128 357h16v17h-16z"/>
+<path fill="#08121f" d="M1144 357h320v17h-320z"/>
+<path fill="#08121f" d="M1464 357h8v17h-8z"/>
+<path fill="#08121f" d="M0 374h8v17h-8z"/>
+<path fill="#08121f" d="M8 374h288v17h-288z"/>
+<path fill="#08121f" d="M296 374h8v17h-8z"/>
+<path fill="#08121f" d="M304 374h8v17h-8z"/>
+<path fill="#08121f" d="M1128 374h16v17h-16z"/>
+<path fill="#08121f" d="M1144 374h320v17h-320z"/>
+<path fill="#08121f" d="M1464 374h8v17h-8z"/>
+<path fill="#08121f" d="M0 391h8v17h-8z"/>
+<path fill="#08121f" d="M8 391h288v17h-288z"/>
+<path fill="#08121f" d="M296 391h8v17h-8z"/>
+<path fill="#08121f" d="M304 391h8v17h-8z"/>
+<path fill="#08121f" d="M1128 391h16v17h-16z"/>
+<path fill="#08121f" d="M1144 391h320v17h-320z"/>
+<path fill="#08121f" d="M1464 391h8v17h-8z"/>
+<path fill="#08121f" d="M0 408h8v17h-8z"/>
+<path fill="#08121f" d="M8 408h288v17h-288z"/>
+<path fill="#08121f" d="M296 408h8v17h-8z"/>
+<path fill="#08121f" d="M304 408h8v17h-8z"/>
+<path fill="#08121f" d="M1128 408h16v17h-16z"/>
+<path fill="#08121f" d="M1144 408h320v17h-320z"/>
+<path fill="#08121f" d="M1464 408h8v17h-8z"/>
+<path fill="#08121f" d="M0 425h8v17h-8z"/>
+<path fill="#08121f" d="M8 425h288v17h-288z"/>
+<path fill="#08121f" d="M296 425h8v17h-8z"/>
+<path fill="#08121f" d="M304 425h8v17h-8z"/>
+<path fill="#08121f" d="M1128 425h16v17h-16z"/>
+<path fill="#08121f" d="M1144 425h320v17h-320z"/>
+<path fill="#08121f" d="M1464 425h8v17h-8z"/>
+<path fill="#08121f" d="M0 442h8v17h-8z"/>
+<path fill="#08121f" d="M8 442h288v17h-288z"/>
+<path fill="#08121f" d="M296 442h8v17h-8z"/>
+<path fill="#08121f" d="M304 442h8v17h-8z"/>
+<path fill="#08121f" d="M1128 442h16v17h-16z"/>
+<path fill="#08121f" d="M1144 442h320v17h-320z"/>
+<path fill="#08121f" d="M1464 442h8v17h-8z"/>
+<path fill="#08121f" d="M0 459h8v17h-8z"/>
+<path fill="#08121f" d="M8 459h288v17h-288z"/>
+<path fill="#08121f" d="M296 459h8v17h-8z"/>
+<path fill="#08121f" d="M304 459h8v17h-8z"/>
+<path fill="#08121f" d="M1128 459h16v17h-16z"/>
+<path fill="#08121f" d="M1144 459h320v17h-320z"/>
+<path fill="#08121f" d="M1464 459h8v17h-8z"/>
+<path fill="#08121f" d="M0 476h8v17h-8z"/>
+<path fill="#08121f" d="M8 476h288v17h-288z"/>
+<path fill="#08121f" d="M296 476h8v17h-8z"/>
+<path fill="#08121f" d="M304 476h8v17h-8z"/>
+<path fill="#08121f" d="M1128 476h344v17h-344z"/>
+<path fill="#08121f" d="M0 493h8v17h-8z"/>
+<path fill="#08121f" d="M8 493h288v17h-288z"/>
+<path fill="#08121f" d="M296 493h8v17h-8z"/>
+<path fill="#08121f" d="M304 493h8v17h-8z"/>
+<path fill="#08121f" d="M1128 493h16v17h-16z"/>
+<path fill="#08121f" d="M1144 493h120v17h-120z"/>
+<path fill="#08121f" d="M1264 493h112v17h-112z"/>
+<path fill="#08121f" d="M1376 493h88v17h-88z"/>
+<path fill="#08121f" d="M1464 493h8v17h-8z"/>
+<path fill="#08121f" d="M0 510h8v17h-8z"/>
+<path fill="#08121f" d="M8 510h288v17h-288z"/>
+<path fill="#08121f" d="M296 510h8v17h-8z"/>
+<path fill="#08121f" d="M304 510h8v17h-8z"/>
+<path fill="#08121f" d="M1128 510h16v17h-16z"/>
+<path fill="#08121f" d="M1144 510h24v17h-24z"/>
+<path fill="#08121f" d="M1168 510h16v17h-16z"/>
+<path fill="#08121f" d="M1184 510h112v17h-112z"/>
+<path fill="#08121f" d="M1296 510h104v17h-104z"/>
+<path fill="#08121f" d="M1400 510h32v17h-32z"/>
+<path fill="#08121f" d="M1432 510h24v17h-24z"/>
+<path fill="#08121f" d="M1456 510h8v17h-8z"/>
+<path fill="#08121f" d="M1464 510h8v17h-8z"/>
+<path fill="#08121f" d="M0 527h8v17h-8z"/>
+<path fill="#08121f" d="M8 527h288v17h-288z"/>
+<path fill="#08121f" d="M296 527h8v17h-8z"/>
+<path fill="#08121f" d="M304 527h8v17h-8z"/>
+<path fill="#08121f" d="M1128 527h16v17h-16z"/>
+<path fill="#08121f" d="M1144 527h24v17h-24z"/>
+<path fill="#08121f" d="M1168 527h16v17h-16z"/>
+<path fill="#08121f" d="M1184 527h224v17h-224z"/>
+<path fill="#08121f" d="M1408 527h24v17h-24z"/>
+<path fill="#08121f" d="M1432 527h24v17h-24z"/>
+<path fill="#08121f" d="M1456 527h8v17h-8z"/>
+<path fill="#08121f" d="M1464 527h8v17h-8z"/>
+<path fill="#08121f" d="M0 544h8v17h-8z"/>
+<path fill="#08121f" d="M8 544h288v17h-288z"/>
+<path fill="#08121f" d="M296 544h8v17h-8z"/>
+<path fill="#08121f" d="M304 544h8v17h-8z"/>
+<path fill="#08121f" d="M1128 544h16v17h-16z"/>
+<path fill="#08121f" d="M1144 544h8v17h-8z"/>
+<path fill="#08121f" d="M1152 544h16v17h-16z"/>
+<path fill="#08121f" d="M1168 544h16v17h-16z"/>
+<path fill="#08121f" d="M1184 544h216v17h-216z"/>
+<path fill="#08121f" d="M1400 544h32v17h-32z"/>
+<path fill="#08121f" d="M1432 544h24v17h-24z"/>
+<path fill="#08121f" d="M1456 544h8v17h-8z"/>
+<path fill="#08121f" d="M1464 544h8v17h-8z"/>
+<path fill="#08121f" d="M0 561h304v17h-304z"/>
+<path fill="#08121f" d="M304 561h1168v17h-1168z"/>
+<path fill="#08121f" d="M0 578h8v17h-8z"/>
+<path fill="#08121f" d="M8 578h80v17h-80z"/>
+<path fill="#08121f" d="M88 578h1384v17h-1384z"/>
+<path fill="#08121f" d="M0 595h8v17h-8z"/>
+<path fill="#08121f" d="M8 595h8v17h-8z"/>
+<path fill="#08121f" d="M16 595h40v17h-40z"/>
+<path fill="#08121f" d="M56 595h16v17h-16z"/>
+<path fill="#08121f" d="M72 595h32v17h-32z"/>
+<path fill="#08121f" d="M104 595h16v17h-16z"/>
+<path fill="#08121f" d="M120 595h232v17h-232z"/>
+<path fill="#08121f" d="M352 595h64v17h-64z"/>
+<path fill="#08121f" d="M416 595h328v17h-328z"/>
+<path fill="#08121f" d="M744 595h720v17h-720z"/>
+<path fill="#08121f" d="M1464 595h8v17h-8z"/>
+<path fill="#08121f" d="M0 612h8v17h-8z"/>
+<path fill="#08121f" d="M8 612h8v17h-8z"/>
+<path fill="#08121f" d="M16 612h40v17h-40z"/>
+<path fill="#08121f" d="M56 612h24v17h-24z"/>
+<path fill="#08121f" d="M80 612h24v17h-24z"/>
+<path fill="#08121f" d="M104 612h16v17h-16z"/>
+<path fill="#08121f" d="M120 612h232v17h-232z"/>
+<path fill="#08121f" d="M352 612h64v17h-64z"/>
+<path fill="#08121f" d="M416 612h136v17h-136z"/>
+<path fill="#08121f" d="M552 612h912v17h-912z"/>
+<path fill="#08121f" d="M1464 612h8v17h-8z"/>
+<path fill="#08121f" d="M0 629h8v17h-8z"/>
+<path fill="#08121f" d="M8 629h8v17h-8z"/>
+<path fill="#08121f" d="M16 629h40v17h-40z"/>
+<path fill="#08121f" d="M56 629h24v17h-24z"/>
+<path fill="#08121f" d="M80 629h24v17h-24z"/>
+<path fill="#08121f" d="M104 629h16v17h-16z"/>
+<path fill="#08121f" d="M120 629h232v17h-232z"/>
+<path fill="#08121f" d="M352 629h64v17h-64z"/>
+<path fill="#08121f" d="M416 629h248v17h-248z"/>
+<path fill="#08121f" d="M664 629h800v17h-800z"/>
+<path fill="#08121f" d="M1464 629h8v17h-8z"/>
+<path fill="#08121f" d="M0 646h8v17h-8z"/>
+<path fill="#08121f" d="M8 646h8v17h-8z"/>
+<path fill="#08121f" d="M16 646h40v17h-40z"/>
+<path fill="#08121f" d="M56 646h16v17h-16z"/>
+<path fill="#08121f" d="M72 646h32v17h-32z"/>
+<path fill="#08121f" d="M104 646h16v17h-16z"/>
+<path fill="#08121f" d="M120 646h232v17h-232z"/>
+<path fill="#08121f" d="M352 646h64v17h-64z"/>
+<path fill="#08121f" d="M416 646h1048v17h-1048z"/>
+<path fill="#08121f" d="M1464 646h8v17h-8z"/>
+<path fill="#08121f" d="M0 663h8v17h-8z"/>
+<path fill="#08121f" d="M8 663h8v17h-8z"/>
+<path fill="#08121f" d="M16 663h40v17h-40z"/>
+<path fill="#08121f" d="M56 663h16v17h-16z"/>
+<path fill="#08121f" d="M72 663h32v17h-32z"/>
+<path fill="#08121f" d="M104 663h16v17h-16z"/>
+<path fill="#08121f" d="M120 663h232v17h-232z"/>
+<path fill="#08121f" d="M352 663h64v17h-64z"/>
+<path fill="#08121f" d="M416 663h1048v17h-1048z"/>
+<path fill="#08121f" d="M1464 663h8v17h-8z"/>
+<path fill="#08121f" d="M0 680h1472v17h-1472z"/>
+<path fill="#08121f" d="M0 697h16v17h-16z"/>
+<path fill="#08121f" d="M16 697h56v17h-56z"/>
+<path fill="#08121f" d="M72 697h16v17h-16z"/>
+<path fill="#08121f" d="M88 697h56v17h-56z"/>
+<path fill="#08121f" d="M144 697h16v17h-16z"/>
+<path fill="#08121f" d="M160 697h48v17h-48z"/>
+<path fill="#08121f" d="M208 697h16v17h-16z"/>
+<path fill="#08121f" d="M224 697h96v17h-96z"/>
+<path fill="#08121f" d="M320 697h16v17h-16z"/>
+<path fill="#08121f" d="M336 697h56v17h-56z"/>
+<path fill="#08121f" d="M392 697h16v17h-16z"/>
+<path fill="#08121f" d="M408 697h56v17h-56z"/>
+<path fill="#08121f" d="M464 697h16v17h-16z"/>
+<path fill="#08121f" d="M480 697h56v17h-56z"/>
+<path fill="#08121f" d="M536 697h16v17h-16z"/>
+<path fill="#08121f" d="M552 697h64v17h-64z"/>
+<path fill="#08121f" d="M616 697h16v17h-16z"/>
+<path fill="#08121f" d="M632 697h88v17h-88z"/>
+<path fill="#08121f" d="M720 697h16v17h-16z"/>
+<path fill="#08121f" d="M736 697h72v17h-72z"/>
+<path fill="#08121f" d="M808 697h24v17h-24z"/>
+<path fill="#08121f" d="M832 697h56v17h-56z"/>
+<path fill="#08121f" d="M888 697h584v17h-584z"/>
+<text x="8" y="13" textLength="48" fill="#08121f" font-weight="700">ARMADA</text>
+<text x="88" y="13" textLength="64" fill="#9fb4c8">6 agents</text>
+<text x="176" y="13" textLength="96" fill="#ffb547" font-weight="700">● 2 need you</text>
+<text x="296" y="13" textLength="72" fill="#3fd0c4">2 working</text>
+<text x="976" y="13" textLength="192" fill="#3fd0c4">················▄····▁█▆</text>
+<text x="1184" y="13" textLength="40" fill="#dce8f2" font-weight="700">80.0k</text>
+<text x="1232" y="13" textLength="168" fill="#6b849e">tokens written in 24h</text>
+<text x="1424" y="13" textLength="40" fill="#dce8f2" font-weight="700">12:00</text>
+<text x="0" y="30" textLength="304" fill="#3fd0c4">╭ FLEET ─────────────────────────────╮</text>
+<text x="304" y="30" textLength="8" fill="#243d57">╭</text>
+<text x="320" y="30" textLength="104" fill="#ffb547" font-weight="700">● tide-tables</text>
+<text x="432" y="30" textLength="8" fill="#6b849e">·</text>
+<text x="448" y="30" textLength="48" fill="#ec8f84">claude</text>
+<text x="504" y="30" textLength="640" fill="#243d57">──────────────────────────────────────────────────────────────────────────────╮╭</text>
+<text x="1152" y="30" textLength="56" fill="#6b849e">DETAILS</text>
+<text x="1216" y="30" textLength="256" fill="#243d57">───────────────────────────────╮</text>
+<text x="0" y="47" textLength="8" fill="#3fd0c4">│</text>
+<text x="16" y="47" textLength="72" fill="#ffb547" font-weight="700">NEEDS YOU</text>
+<text x="96" y="47" textLength="8" fill="#6b849e">2</text>
+<text x="296" y="47" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="47" textLength="8" fill="#243d57">│</text>
+<text x="312" y="47" textLength="384" fill="#c9d4df" font-weight="700">> Spring tides are an hour out in March. Fix it.</text>
+<text x="1128" y="47" textLength="16" fill="#243d57">││</text>
+<text x="1152" y="47" textLength="88" fill="#dce8f2" font-weight="700">tide-tables</text>
+<text x="1256" y="47" textLength="48" fill="#ec8f84">claude</text>
+<text x="1464" y="47" textLength="8" fill="#243d57">│</text>
+<text x="0" y="64" textLength="8" fill="#3fd0c4">│</text>
+<text x="8" y="64" textLength="8" fill="#3fd0c4">▌</text>
+<text x="16" y="64" textLength="104" fill="#ffb547" font-weight="700">● tide-tables</text>
+<text x="240" y="64" textLength="48" fill="#ec8f84">claude</text>
+<text x="296" y="64" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="64" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="64" textLength="16" fill="#243d57">││</text>
+<text x="1152" y="64" textLength="136" fill="#6b849e">/work/tide-tables</text>
+<text x="1464" y="64" textLength="8" fill="#243d57">│</text>
+<text x="0" y="81" textLength="8" fill="#3fd0c4">│</text>
+<text x="8" y="81" textLength="8" fill="#3fd0c4">▌</text>
+<text x="32" y="81" textLength="216" fill="#9fb4c8">wants to use Bash: cargo t…</text>
+<text x="256" y="81" textLength="32" fill="#6b849e">tmux</text>
+<text x="296" y="81" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="81" textLength="8" fill="#243d57">│</text>
+<text x="312" y="81" textLength="8" fill="#5fd7d0">*</text>
+<text x="328" y="81" textLength="536" fill="#c9d4df">The offset is applied twice when the clocks change. I moved it into</text>
+<text x="1128" y="81" textLength="16" fill="#243d57">││</text>
+<text x="1464" y="81" textLength="8" fill="#243d57">│</text>
+<text x="0" y="98" textLength="8" fill="#3fd0c4">│</text>
+<text x="16" y="98" textLength="96" fill="#ffb547" font-weight="700">● lighthouse</text>
+<text x="264" y="98" textLength="24" fill="#9aa5ff">agy</text>
+<text x="296" y="98" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="98" textLength="8" fill="#243d57">│</text>
+<text x="328" y="98" textLength="72" fill="#5fd7d0">predict()</text>
+<text x="408" y="98" textLength="352" fill="#c9d4df">and added a test for the changeover weekend.</text>
+<text x="1128" y="98" textLength="16" fill="#243d57">││</text>
+<text x="1152" y="98" textLength="232" fill="#ffb547" font-weight="700">wants to use Bash: cargo test</text>
+<text x="1464" y="98" textLength="8" fill="#243d57">│</text>
+<text x="0" y="115" textLength="8" fill="#3fd0c4">│</text>
+<text x="32" y="115" textLength="256" fill="#6b849e">seems to ask: Run this com… tmux</text>
+<text x="296" y="115" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="115" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="115" textLength="16" fill="#243d57">││</text>
+<text x="1152" y="115" textLength="88" fill="#ffb547" font-weight="700">--workspace</text>
+<text x="1464" y="115" textLength="8" fill="#243d57">│</text>
+<text x="0" y="132" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="132" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="132" textLength="8" fill="#243d57">│</text>
+<text x="328" y="132" textLength="112" fill="#c9d4df" opacity=".6">src/predict.rs</text>
+<text x="1128" y="132" textLength="16" fill="#243d57">││</text>
+<text x="1464" y="132" textLength="8" fill="#243d57">│</text>
+<text x="0" y="149" textLength="72" fill="#3fd0c4">│ WORKING</text>
+<text x="80" y="149" textLength="8" fill="#6b849e">2</text>
+<text x="296" y="149" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="149" textLength="8" fill="#243d57">│</text>
+<text x="328" y="149" textLength="400" fill="#f06a6f">- let t = station.offset(day) + clock.offset(day);</text>
+<text x="1128" y="149" textLength="16" fill="#243d57">││</text>
+<text x="1152" y="149" textLength="40" fill="#6b849e">model</text>
+<text x="1224" y="149" textLength="56" fill="#9fb4c8">model-x</text>
+<text x="1464" y="149" textLength="8" fill="#243d57">│</text>
+<text x="0" y="166" textLength="24" fill="#3fd0c4">│ ⠋</text>
+<text x="32" y="166" textLength="88" fill="#9fb4c8">harbour-api</text>
+<text x="248" y="166" textLength="40" fill="#86d17a">codex</text>
+<text x="296" y="166" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="166" textLength="8" fill="#243d57">│</text>
+<text x="328" y="166" textLength="240" fill="#86d17a">+ let t = station.offset(day);</text>
+<text x="1128" y="166" textLength="16" fill="#243d57">││</text>
+<text x="1152" y="166" textLength="56" fill="#6b849e">context</text>
+<text x="1224" y="166" textLength="88" fill="#3fd0c4">━━━━━━━━━━━</text>
+<text x="1312" y="166" textLength="104" fill="#243d57">─────────────</text>
+<text x="1424" y="166" textLength="24" fill="#9fb4c8">45%</text>
+<text x="1464" y="166" textLength="8" fill="#243d57">│</text>
+<text x="0" y="183" textLength="8" fill="#3fd0c4">│</text>
+<text x="32" y="183" textLength="216" fill="#9fb4c8">Bash: pnpm test --filter b…</text>
+<text x="256" y="183" textLength="32" fill="#6b849e">tmux</text>
+<text x="296" y="183" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="183" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="183" textLength="16" fill="#243d57">││</text>
+<text x="1152" y="183" textLength="48" fill="#6b849e">tokens</text>
+<text x="1224" y="183" textLength="48" fill="#9fb4c8">540.0k</text>
+<text x="1280" y="183" textLength="32" fill="#6b849e">read</text>
+<text x="1328" y="183" textLength="40" fill="#9fb4c8">46.0k</text>
+<text x="1376" y="183" textLength="56" fill="#6b849e">written</text>
+<text x="1464" y="183" textLength="8" fill="#243d57">│</text>
+<text x="0" y="200" textLength="24" fill="#3fd0c4">│ ⠋</text>
+<text x="32" y="200" textLength="88" fill="#9fb4c8">kelp-forest</text>
+<text x="240" y="200" textLength="48" fill="#ec8f84">claude</text>
+<text x="296" y="200" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="200" textLength="8" fill="#243d57">│</text>
+<text x="312" y="200" textLength="112" fill="#c9d4df" font-weight="700">Run the tests?</text>
+<text x="1128" y="200" textLength="16" fill="#243d57">││</text>
+<text x="1152" y="200" textLength="64" fill="#6b849e">24 hours</text>
+<text x="1224" y="200" textLength="192" fill="#3fd0c4">················▄····▁█▆</text>
+<text x="1464" y="200" textLength="8" fill="#243d57">│</text>
+<text x="0" y="217" textLength="8" fill="#3fd0c4">│</text>
+<text x="32" y="217" textLength="200" fill="#9fb4c8">Bash: rg -n 'fn grow' src</text>
+<text x="256" y="217" textLength="32" fill="#6b849e">tmux</text>
+<text x="296" y="217" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="217" textLength="8" fill="#243d57">│</text>
+<text x="328" y="217" textLength="176" fill="#c9d4df" opacity=".6">cargo test --workspace</text>
+<text x="1128" y="217" textLength="16" fill="#243d57">││</text>
+<text x="1464" y="217" textLength="8" fill="#243d57">│</text>
+<text x="0" y="234" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="234" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="234" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="234" textLength="16" fill="#243d57">││</text>
+<text x="1152" y="234" textLength="40" fill="#6b849e">tools</text>
+<text x="1224" y="234" textLength="32" fill="#9fb4c8">Bash</text>
+<text x="1336" y="234" textLength="72" fill="#3fd0c4">━━━━━━━━━</text>
+<text x="1416" y="234" textLength="16" fill="#6b849e">40</text>
+<text x="1464" y="234" textLength="8" fill="#243d57">│</text>
+<text x="0" y="251" textLength="8" fill="#3fd0c4">│</text>
+<text x="16" y="251" textLength="48" fill="#6b849e">IDLE 2</text>
+<text x="296" y="251" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="251" textLength="8" fill="#243d57">│</text>
+<text x="312" y="251" textLength="64" fill="#5fd7d0">> 1. Yes</text>
+<text x="1128" y="251" textLength="16" fill="#243d57">││</text>
+<text x="1224" y="251" textLength="32" fill="#9fb4c8">Edit</text>
+<text x="1336" y="251" textLength="24" fill="#3fd0c4">━━━</text>
+<text x="1368" y="251" textLength="16" fill="#6b849e">12</text>
+<text x="1464" y="251" textLength="8" fill="#243d57">│</text>
+<text x="0" y="268" textLength="8" fill="#3fd0c4">│</text>
+<text x="16" y="268" textLength="8" fill="#6b849e">○</text>
+<text x="32" y="268" textLength="64" fill="#9fb4c8">moorings</text>
+<text x="248" y="268" textLength="40" fill="#86d17a">codex</text>
+<text x="296" y="268" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="268" textLength="8" fill="#243d57">│</text>
+<text x="328" y="268" textLength="336" fill="#c9d4df">2. Yes, and don't ask again for cargo test</text>
+<text x="1128" y="268" textLength="16" fill="#243d57">││</text>
+<text x="1224" y="268" textLength="48" fill="#9fb4c8">get_pr</text>
+<text x="1336" y="268" textLength="8" fill="#3fd0c4">━</text>
+<text x="1352" y="268" textLength="8" fill="#6b849e">3</text>
+<text x="1464" y="268" textLength="8" fill="#243d57">│</text>
+<text x="0" y="285" textLength="8" fill="#3fd0c4">│</text>
+<text x="32" y="285" textLength="128" fill="#6b849e">no recent status</text>
+<text x="256" y="285" textLength="32" fill="#6b849e">tmux</text>
+<text x="296" y="285" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="285" textLength="8" fill="#243d57">│</text>
+<text x="328" y="285" textLength="40" fill="#c9d4df">3. No</text>
+<text x="1128" y="285" textLength="16" fill="#243d57">││</text>
+<text x="1152" y="285" textLength="24" fill="#6b849e">mcp</text>
+<text x="1224" y="285" textLength="64" fill="#9fb4c8">github 3</text>
+<text x="1464" y="285" textLength="8" fill="#243d57">│</text>
+<text x="0" y="302" textLength="8" fill="#3fd0c4">│</text>
+<text x="16" y="302" textLength="8" fill="#6b849e">○</text>
+<text x="32" y="302" textLength="80" fill="#9fb4c8">chart-room</text>
+<text x="264" y="302" textLength="24" fill="#9aa5ff">agy</text>
+<text x="296" y="302" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="302" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="302" textLength="16" fill="#243d57">││</text>
+<text x="1464" y="302" textLength="8" fill="#243d57">│</text>
+<text x="0" y="319" textLength="8" fill="#3fd0c4">│</text>
+<text x="32" y="319" textLength="128" fill="#6b849e">no recent status</text>
+<text x="256" y="319" textLength="32" fill="#6b849e">tmux</text>
+<text x="296" y="319" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="319" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="319" textLength="16" fill="#243d57">││</text>
+<text x="1464" y="319" textLength="8" fill="#243d57">│</text>
+<text x="0" y="336" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="336" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="336" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="336" textLength="16" fill="#243d57">││</text>
+<text x="1464" y="336" textLength="8" fill="#243d57">│</text>
+<text x="0" y="353" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="353" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="353" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="353" textLength="16" fill="#243d57">││</text>
+<text x="1464" y="353" textLength="8" fill="#243d57">│</text>
+<text x="0" y="370" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="370" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="370" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="370" textLength="16" fill="#243d57">││</text>
+<text x="1464" y="370" textLength="8" fill="#243d57">│</text>
+<text x="0" y="387" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="387" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="387" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="387" textLength="16" fill="#243d57">││</text>
+<text x="1464" y="387" textLength="8" fill="#243d57">│</text>
+<text x="0" y="404" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="404" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="404" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="404" textLength="16" fill="#243d57">││</text>
+<text x="1464" y="404" textLength="8" fill="#243d57">│</text>
+<text x="0" y="421" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="421" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="421" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="421" textLength="16" fill="#243d57">││</text>
+<text x="1464" y="421" textLength="8" fill="#243d57">│</text>
+<text x="0" y="438" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="438" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="438" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="438" textLength="16" fill="#243d57">││</text>
+<text x="1464" y="438" textLength="8" fill="#243d57">│</text>
+<text x="0" y="455" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="455" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="455" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="455" textLength="16" fill="#243d57">││</text>
+<text x="1464" y="455" textLength="8" fill="#243d57">│</text>
+<text x="0" y="472" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="472" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="472" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="472" textLength="16" fill="#243d57">││</text>
+<text x="1464" y="472" textLength="8" fill="#243d57">│</text>
+<text x="0" y="489" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="489" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="489" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="489" textLength="344" fill="#243d57">│╰────────────────────────────────────────╯</text>
+<text x="0" y="506" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="506" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="506" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="506" textLength="16" fill="#243d57">│╭</text>
+<text x="1152" y="506" textLength="104" fill="#6b849e">CHANGED FILES</text>
+<text x="1264" y="506" textLength="112" fill="#243d57">──────────────</text>
+<text x="1384" y="506" textLength="72" fill="#9fb4c8">fix-march</text>
+<text x="1464" y="506" textLength="8" fill="#243d57">╮</text>
+<text x="0" y="523" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="523" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="523" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="523" textLength="16" fill="#243d57">││</text>
+<text x="1152" y="523" textLength="8" fill="#9fb4c8">M</text>
+<text x="1168" y="523" textLength="8" fill="#3fd0c4">◆</text>
+<text x="1184" y="523" textLength="112" fill="#dce8f2" font-weight="700">src/predict.rs</text>
+<text x="1408" y="523" textLength="24" fill="#86d17a">+14</text>
+<text x="1440" y="523" textLength="16" fill="#f06a6f">-9</text>
+<text x="1464" y="523" textLength="8" fill="#243d57">│</text>
+<text x="0" y="540" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="540" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="540" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="540" textLength="16" fill="#243d57">││</text>
+<text x="1152" y="540" textLength="8" fill="#9fb4c8">M</text>
+<text x="1184" y="540" textLength="96" fill="#9fb4c8">src/clock.rs</text>
+<text x="1416" y="540" textLength="16" fill="#86d17a">+2</text>
+<text x="1440" y="540" textLength="16" fill="#f06a6f">-6</text>
+<text x="1464" y="540" textLength="8" fill="#243d57">│</text>
+<text x="0" y="557" textLength="8" fill="#3fd0c4">│</text>
+<text x="296" y="557" textLength="8" fill="#3fd0c4">│</text>
+<text x="304" y="557" textLength="8" fill="#243d57">│</text>
+<text x="1128" y="557" textLength="16" fill="#243d57">││</text>
+<text x="1152" y="557" textLength="8" fill="#86d17a">A</text>
+<text x="1184" y="557" textLength="152" fill="#9fb4c8">tests/changeover.rs</text>
+<text x="1408" y="557" textLength="24" fill="#86d17a">+31</text>
+<text x="1440" y="557" textLength="16" fill="#f06a6f">-0</text>
+<text x="1464" y="557" textLength="8" fill="#243d57">│</text>
+<text x="0" y="574" textLength="304" fill="#3fd0c4">╰────────────────────────────────────╯</text>
+<text x="304" y="574" textLength="1168" fill="#243d57">╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────╯</text>
+<text x="0" y="591" textLength="8" fill="#243d57">╭</text>
+<text x="16" y="591" textLength="64" fill="#6b849e">TIMELINE</text>
+<text x="88" y="591" textLength="1384" fill="#243d57">────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮</text>
+<text x="0" y="608" textLength="8" fill="#243d57">│</text>
+<text x="16" y="608" textLength="40" fill="#9fb4c8">12:00</text>
+<text x="72" y="608" textLength="24" fill="#6b849e">now</text>
+<text x="104" y="608" textLength="8" fill="#ffb547" font-weight="700">●</text>
+<text x="120" y="608" textLength="88" fill="#dce8f2" font-weight="700">tide-tables</text>
+<text x="352" y="608" textLength="48" fill="#ec8f84">claude</text>
+<text x="416" y="608" textLength="328" fill="#ffb547" font-weight="700">wants to use Bash: cargo test --workspace</text>
+<text x="1464" y="608" textLength="8" fill="#243d57">│</text>
+<text x="0" y="625" textLength="8" fill="#243d57">│</text>
+<text x="16" y="625" textLength="40" fill="#9fb4c8">11:58</text>
+<text x="80" y="625" textLength="16" fill="#6b849e">2m</text>
+<text x="104" y="625" textLength="8" fill="#ffb547" font-weight="700">●</text>
+<text x="120" y="625" textLength="80" fill="#dce8f2" font-weight="700">lighthouse</text>
+<text x="352" y="625" textLength="24" fill="#9aa5ff">agy</text>
+<text x="416" y="625" textLength="136" fill="#ffb547" font-weight="700">Run this command?</text>
+<text x="1464" y="625" textLength="8" fill="#243d57">│</text>
+<text x="0" y="642" textLength="8" fill="#243d57">│</text>
+<text x="16" y="642" textLength="40" fill="#9fb4c8">11:53</text>
+<text x="80" y="642" textLength="16" fill="#6b849e">7m</text>
+<text x="104" y="642" textLength="8" fill="#f06a6f">⚠</text>
+<text x="120" y="642" textLength="88" fill="#dce8f2" font-weight="700">harbour-api</text>
+<text x="352" y="642" textLength="40" fill="#86d17a">codex</text>
+<text x="416" y="642" textLength="248" fill="#f06a6f">sql-drop: drop index berth_tide</text>
+<text x="1464" y="642" textLength="8" fill="#243d57">│</text>
+<text x="0" y="659" textLength="8" fill="#243d57">│</text>
+<text x="16" y="659" textLength="40" fill="#9fb4c8">11:42</text>
+<text x="72" y="659" textLength="24" fill="#6b849e">18m</text>
+<text x="104" y="659" textLength="8" fill="#86d17a">✓</text>
+<text x="120" y="659" textLength="64" fill="#dce8f2" font-weight="700">moorings</text>
+<text x="352" y="659" textLength="40" fill="#86d17a">codex</text>
+<text x="416" y="659" textLength="184" fill="#9fb4c8">Wrote docs/moorings.md.</text>
+<text x="1464" y="659" textLength="8" fill="#243d57">│</text>
+<text x="0" y="676" textLength="8" fill="#243d57">│</text>
+<text x="16" y="676" textLength="40" fill="#9fb4c8">11:29</text>
+<text x="72" y="676" textLength="24" fill="#6b849e">31m</text>
+<text x="104" y="676" textLength="8" fill="#86d17a">✓</text>
+<text x="120" y="676" textLength="80" fill="#dce8f2" font-weight="700">chart-room</text>
+<text x="352" y="676" textLength="24" fill="#9aa5ff">agy</text>
+<text x="416" y="676" textLength="192" fill="#9fb4c8">All 214 charts imported.</text>
+<text x="1464" y="676" textLength="8" fill="#243d57">│</text>
+<text x="0" y="693" textLength="1472" fill="#243d57">╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯</text>
+<text x="8" y="710" textLength="8" fill="#3fd0c4">⏎</text>
+<text x="24" y="710" textLength="32" fill="#6b849e">type</text>
+<text x="80" y="710" textLength="8" fill="#3fd0c4">z</text>
+<text x="96" y="710" textLength="32" fill="#6b849e">zoom</text>
+<text x="152" y="710" textLength="8" fill="#3fd0c4">n</text>
+<text x="168" y="710" textLength="24" fill="#6b849e">new</text>
+<text x="216" y="710" textLength="8" fill="#3fd0c4">g</text>
+<text x="232" y="710" textLength="72" fill="#6b849e">needs you</text>
+<text x="328" y="710" textLength="8" fill="#3fd0c4">?</text>
+<text x="344" y="710" textLength="32" fill="#6b849e">help</text>
+<text x="400" y="710" textLength="8" fill="#3fd0c4">q</text>
+<text x="416" y="710" textLength="32" fill="#6b849e">quit</text>
+<text x="472" y="710" textLength="8" fill="#3fd0c4">w</text>
+<text x="488" y="710" textLength="32" fill="#6b849e">wall</text>
+<text x="544" y="710" textLength="8" fill="#3fd0c4">f</text>
+<text x="560" y="710" textLength="40" fill="#6b849e">files</text>
+<text x="624" y="710" textLength="8" fill="#3fd0c4">t</text>
+<text x="640" y="710" textLength="64" fill="#6b849e">timeline</text>
+<text x="728" y="710" textLength="8" fill="#3fd0c4">/</text>
+<text x="744" y="710" textLength="48" fill="#6b849e">filter</text>
+<text x="816" y="710" textLength="16" fill="#3fd0c4">^P</text>
+<text x="840" y="710" textLength="32" fill="#6b849e">find</text>
+</svg>

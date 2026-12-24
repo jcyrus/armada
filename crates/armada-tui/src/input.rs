@@ -1,7 +1,4 @@
 use std::io::Read;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
 
 /// A keystroke, decoded far enough for the cockpit's own bindings.
 ///
@@ -25,8 +22,32 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
+    ShiftPageUp,
+    ShiftPageDown,
+    /// Something the mouse did. Never forwarded: it is about Armada's screen,
+    /// not the agent's.
+    Mouse(Mouse),
+    /// Text pasted in one go, without the markers around it.
+    Paste(String),
     /// A recognised sequence we have no name for. Carries its bytes so it can
     /// still be forwarded.
+    Other,
+}
+
+/// What the mouse did, and where, counting from 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mouse {
+    pub action: MouseAction,
+    pub column: u16,
+    pub row: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseAction {
+    Click,
+    WheelUp,
+    WheelDown,
+    /// Letting go, and buttons Armada has no use for.
     Other,
 }
 
@@ -98,6 +119,15 @@ impl KeyDecoder {
             return None;
         }
 
+        if self.buf.starts_with(PASTE_START) {
+            // Held until the end marker, however many reads that takes.
+            return self
+                .buf
+                .windows(PASTE_END.len())
+                .position(|w| w == PASTE_END)
+                .map(|at| at + PASTE_END.len());
+        }
+
         match self.buf[1] {
             b'[' | b'O' => {
                 // CSI/SS3: parameters, then a final byte in @..~.
@@ -133,6 +163,10 @@ impl KeyDecoder {
     }
 }
 
+/// What a terminal puts around pasted text once asked to.
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
 fn utf8_width(first: u8) -> usize {
     match first {
         0x00..=0x7f => 1,
@@ -145,6 +179,15 @@ fn utf8_width(first: u8) -> usize {
 }
 
 fn classify(raw: &[u8]) -> Key {
+    if let Some(text) = raw
+        .strip_prefix(PASTE_START)
+        .and_then(|r| r.strip_suffix(PASTE_END))
+    {
+        return Key::Paste(String::from_utf8_lossy(text).into_owned());
+    }
+    if let Some(report) = raw.strip_prefix(b"\x1b[<") {
+        return mouse(report).map_or(Key::Other, Key::Mouse);
+    }
     match raw {
         [0x1b] => Key::Esc,
         [0x0d] | [0x0a] => Key::Enter,
@@ -159,6 +202,8 @@ fn classify(raw: &[u8]) -> Key {
         [0x1b, b'[', b'Z'] => Key::BackTab,
         [0x1b, b'[', b'5', b'~'] => Key::PageUp,
         [0x1b, b'[', b'6', b'~'] => Key::PageDown,
+        b"\x1b[5;2~" => Key::ShiftPageUp,
+        b"\x1b[6;2~" => Key::ShiftPageDown,
         // C0 controls map to Ctrl-<key>, but not with one offset: 0x01..=0x1a
         // are the letters, while 0x1c..=0x1f are Ctrl-\, ], ^ and _, which sit
         // 0x40 below their printable forms. 0x1b is Esc and is matched above.
@@ -174,66 +219,61 @@ fn classify(raw: &[u8]) -> Key {
     }
 }
 
+/// Read a mouse report: `button;column;row`, then `M`, or `m` on letting go.
+fn mouse(report: &[u8]) -> Option<Mouse> {
+    let report = std::str::from_utf8(report).ok()?;
+    let pressed = report.ends_with('M');
+    let mut fields = report.get(..report.len().checked_sub(1)?)?.split(';');
+    let mut next = || fields.next()?.parse::<u16>().ok();
+    let (button, column, row) = (next()?, next()?, next()?);
+    Some(Mouse {
+        // Shift, Alt and Ctrl are bits 4, 8 and 16, and change nothing here.
+        action: match button & !0b1_1100 {
+            0 if pressed => MouseAction::Click,
+            64 => MouseAction::WheelUp,
+            65 => MouseAction::WheelDown,
+            _ => MouseAction::Other,
+        },
+        column: column.saturating_sub(1),
+        row: row.saturating_sub(1),
+    })
+}
+
+/// Something the stdin thread has to say.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stdin {
+    Bytes(Vec<u8>),
+    /// End of file: the terminal is gone and nobody can reach the cockpit.
+    ///
+    /// Explicit because silence is not evidence of it. A cockpit that could not
+    /// tell the two apart was once found spinning, four processes deep, a day
+    /// after its terminals had closed.
+    Closed,
+}
+
 /// Reads stdin on a dedicated thread, forwarding raw bytes.
 ///
 /// One long-lived reader serves both modes. Starting and stopping a thread
 /// around attach would not work anyway: a thread blocked in `read` cannot be
 /// cancelled, and bytes buffered by a second reader would be lost at the
 /// handover.
-pub struct InputReader {
-    rx: Receiver<Vec<u8>>,
-    /// Set when stdin reaches end of file.
-    ///
-    /// Without this the cockpit cannot tell "nobody has typed anything" from
-    /// "there is no longer anyone who can type": `drain` returns an empty
-    /// vector for both. A cockpit whose terminal has gone away would otherwise
-    /// spin at its full frame rate forever, which is exactly what four
-    /// day-old processes were found doing.
-    closed: Arc<AtomicBool>,
-}
-
-impl InputReader {
-    pub fn spawn() -> Self {
-        let (tx, rx) = mpsc::channel();
-        let closed = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&closed);
-        std::thread::Builder::new()
-            .name("armada:stdin".into())
-            .spawn(move || {
-                let mut stdin = std::io::stdin().lock();
-                let mut buf = [0u8; 4096];
-                loop {
-                    match stdin.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            if tx.send(buf[..n].to_vec()).is_err() {
-                                break;
-                            }
-                        }
-                        Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(_) => break,
-                    }
+pub fn read_stdin(send: impl Fn(Stdin) + Send + 'static) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("armada:stdin".into())
+        .spawn(move || {
+            let mut stdin = std::io::stdin().lock();
+            let mut buf = [0u8; 4096];
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => send(Stdin::Bytes(buf[..n].to_vec())),
+                    Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
                 }
-                flag.store(true, Ordering::Relaxed);
-            })
-            .expect("failed to spawn stdin reader");
-        Self { rx, closed }
-    }
-
-    /// Whether stdin has ended. There is no way to drive the cockpit after
-    /// this, so the only sensible response is to shut down.
-    pub fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Relaxed)
-    }
-
-    /// Everything typed since the last call. Never blocks.
-    pub fn drain(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        while let Ok(chunk) = self.rx.try_recv() {
-            out.extend_from_slice(&chunk);
-        }
-        out
-    }
+            }
+            send(Stdin::Closed);
+        })?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -334,6 +374,31 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].bytes, b"\x1b[1;5A");
         assert_eq!(out[1].bytes, b"x");
+    }
+
+    #[test]
+    fn the_mouse_is_understood() {
+        let what = |raw: &[u8]| match &keys(raw)[..] {
+            [Key::Mouse(m)] => (m.action, m.column, m.row),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(what(b"\x1b[<0;1;1M"), (MouseAction::Click, 0, 0));
+        assert_eq!(what(b"\x1b[<0;12;3m"), (MouseAction::Other, 11, 2));
+        assert_eq!(what(b"\x1b[<68;200;40M"), (MouseAction::WheelUp, 199, 39));
+        assert_eq!(what(b"\x1b[<65;1;1M"), (MouseAction::WheelDown, 0, 0));
+        assert_eq!(keys(b"\x1b[<0;1M"), vec![Key::Other]);
+        assert_eq!(keys(b"\x1b[<M"), vec![Key::Other]);
+    }
+
+    #[test]
+    fn a_paste_is_one_key_however_it_is_split() {
+        let mut d = KeyDecoder::new();
+        assert!(d.feed(b"\x1b[200~line 1\nq").is_empty());
+        assert!(d.feed(b"\x1b[A \x1b[20").is_empty());
+        let out = d.feed(b"1~x");
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].key, Key::Paste("line 1\nq\x1b[A ".into()));
+        assert_eq!(out[1].key, Key::Char('x'));
     }
 
     #[test]

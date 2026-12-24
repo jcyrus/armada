@@ -1,52 +1,138 @@
 # Armada
 
-A local-first supervisor for concurrent AI coding agents.
+One terminal for every AI coding agent running on your machine.
 
-Armada runs your agent sessions — *vessels* — as supervised PTY processes, streams what they
-are doing in real time, tracks the files they touch, and stops them at *gates*: the operations
-you want to approve yourself before they happen.
+Armada shows each agent session, what it is doing, and which ones are waiting on you. It can
+start sessions of its own, and it finds the ones you started elsewhere.
 
-> **Status: pre-alpha.** Milestone M0 is in progress. Nothing here is usable yet.
+![The cockpit: the fleet grouped by who needs you, the selected agent's terminal, its details and changed files, and a timeline](docs/cockpit.svg)
 
-## What it is
+> **Status: pre-alpha.** Usable day to day by its author, and changing quickly.
 
-- **`armadad`** — a low-overhead Rust daemon that owns the vessels, maintains a terminal
-  emulator per session, and brokers approval gates.
-- **`armada`** — a keyboard-first ratatui cockpit for local orchestration, live output, PTY
-  takeover, and in-terminal diff review.
-- **A companion PWA** — served by the daemon over Tailscale, for triaging and approving from
-  your phone while the agents keep working.
+## What it does
 
-## Gates, honestly
+- **Fleet:** Claude Code, Codex and Antigravity (`agy`) sessions anywhere on the machine, alongside
+  the ones Armada started, with a count of how many need you.
+- **Live terminals:** see a session in full colour and type into it without leaving Armada, both
+  for sessions it started and for ones already in your tmux.
+- **The whole picture:** full screen shows the fleet, the selected terminal, its details and changed
+  files, and a timeline of what every agent did. `w` shows every terminal at once.
+- **Changed files:** what is modified in the session's repository, with diffs. Files the agent
+  edited itself are marked `◆`; Git is only ever read, without taking its lock.
+- **Activity:** tools, skills, MCP servers, model and token use, read from each agent's own
+  transcripts, and how much of your Codex allowance is spent.
+- **Risk log:** commands such as a force-push or `rm -rf` are highlighted and recorded.
+- **Sessions outlive it.** Agents started from Armada keep running when it quits or crashes, and
+  are there when you open it again.
 
-Gates are **cooperative**. They work through Claude Code's `PreToolUse` hooks and an MCP proxy,
-which is enough to genuinely block a destructive `bash` command, a `git push`, or a schema
-migration before it runs.
+## Finding your way around
 
-They are **not a sandbox**. An adversarial or badly confused agent could route around them.
-Armada therefore declares a *fidelity* level per vessel and shows it in the UI — a vessel whose
-gates are merely advisory never looks like one where they are enforced. Presenting a guess as a
-guarantee is the one thing this project will not do.
+| Key | |
+|---|---|
+| `Enter`, `z` | type into the selected session, or do so on the whole screen; `Ctrl-]` steps back out |
+| `g` | go to the next session that needs you |
+| `w` `f` `t` `i` | every terminal, changed files, timeline, details |
+| `/`, `Ctrl-P` | filter the fleet, or find any session or command |
+| `n` `x` | start a session, stop one |
+| `?` | all the keys |
 
-Real enforcement (`sandbox-exec`, Landlock + seccomp) is a later conversation.
+The mouse works too: click to select, click a terminal to type into it, and use the wheel to scroll.
+Press `m` to hand the mouse back to your terminal when you want to select text.
+
+The layout follows the size of the window: below 90 columns one pane at a time, from 90 the fleet
+beside a terminal, from 180 the details as well, and from 36 rows the timeline underneath. Colours
+fall back to 256 where there is no truecolor, and `NO_COLOR` is respected.
+
+![Every agent's terminal at once](docs/wall.svg)
+
+## Settings
+
+Everything works without a settings file. To change something:
+
+```bash
+armada config init      # write ~/.armada/config.toml, with every setting explained
+armada config           # check it for mistakes
+```
+
+It covers where to look for projects, the agent offered first, notifications, keys and colours.
+Open cockpits pick up changes as you save. A file with a mistake in it is reported on screen and
+changes nothing.
+
+```toml
+agent = "codex"
+
+[notify]
+after = 120             # seconds without typing before you count as away
+mute = ["agy"]
+
+[keys]
+wall = "v"
+
+[theme]
+accent = "#6cb6ff"
+```
+
+## Notifications
+
+When you have not typed into Armada for 30 seconds, a desktop notification tells you which agent
+asks something or has finished, in which project, and what it said. Anything that looks like a
+credential is removed first. On Linux this needs `notify-send`.
+
+## How it uses tmux
+
+Agents you start from Armada run on a tmux server of its own (`tmux -L armada`), separate from
+yours and with its own configuration. Your tmux settings are never read or changed.
+
+For agents already running in *your* tmux, Armada takes pictures of the pane and sends your
+keystrokes to it. It never resizes those panes. `x` stops an agent there only after you confirm, by
+asking it to exit; the pane and its shell stay. Sessions outside tmux are listed, but only
+their own terminal can show them.
+
+Without tmux, Armada still works, but agents it starts stop when it quits. It says so on screen and
+asks first.
+
+## Armada cannot block anything
+
+**It is not a guardrail.** Armada observes; it never approves, denies or delays a tool call. Your
+agent's own permission prompt does that job, in the window where you are already working. If you
+need enforcement, use your agent's permission settings or a sandbox.
+
+By design there is no code path that could answer a hook with a refusal, and a crashed or frozen
+cockpit does not hold up an agent.
 
 ## Supported agents
 
-| Agent | Fidelity |
-|---|---|
-| Claude Code | Enforcing — real gates via hooks, real tool telemetry |
-| Any other PTY process | Observe-only — live output, attach, kill, file diffs; no gates |
+| Agent | Found automatically | Working or idle | Tells you when it is asking permission | Activity and tokens |
+|---|---|---|---|---|
+| Claude Code | yes | yes | with hooks | yes |
+| Codex | yes | yes | with hooks | yes, with usage limits |
+| Antigravity (`agy`) | yes | yes | guessed from its screen | yes |
+| Anything else you start from Armada | – | guessed from its output | no | no |
+
+- **agy** offers no safe way to watch for permission requests: a hook that merely observes counts as
+  permission. Armada leaves that hook alone, so agy's commands are not in the risk log either.
+  Instead, when an agent that should be working falls silent, Armada looks at its screen for a list
+  of choices, and says that it *seems* to ask. This needs tmux. It also covers Codex without hooks.
+- **Codex** does not record which terminal a session is in. If you open several in one folder and
+  they cannot be told apart, they are listed without activity.
+- When you answer a Codex request in its own terminal, Armada goes on saying it needs you until the
+  command finishes. Answering from inside Armada clears it at once.
+
+States Armada has guessed are drawn dimmer than those it was told.
 
 ## Building
 
-Requires Rust 1.85+ (edition 2024).
+Requires Rust 1.88+. tmux is strongly recommended to run it, and required for the tests.
 
 ```bash
 cargo build --release
 cargo test --workspace
 ```
 
-Run a single vessel and mirror it to your terminal — the M0 development harness:
+Start the cockpit with `cargo run --release --bin armada`; press `?` inside it, or run
+`armada --help`, for the keys.
+
+To run a single program through the terminal layer alone, for development:
 
 ```bash
 cargo run -p armada-run -- vim      # or: top, claude, sh
@@ -56,26 +142,37 @@ It renders through the keyframe/delta codec rather than piping the PTY straight
 to stdout, so it doubles as an end-to-end check that the frame stream can drive
 a real terminal. `Ctrl-]` quits, terminating the vessel and its process group.
 
-## Seeing sessions Armada did not start
+## Hooks
 
-The cockpit discovers Claude Code and `agy` sessions running anywhere on the
-machine and lists them alongside its own vessels. That needs no configuration:
-both agents already publish enough to find them.
-
-Discovered sessions are **observe-only** — Armada cannot attach to a terminal it
-did not create, and does not pretend otherwise. To give them real states,
-activity and gates, install the hook:
+Finding sessions needs no setup. To learn the moment one starts a tool, asks permission or stops to
+wait for you, install the hooks:
 
 ```bash
-armada hooks install    # every Claude Code session reports to the cockpit
+armada hooks install          # every agent found here; or name one: claude, codex, agy
 armada hooks status
-armada hooks remove     # undo
+armada hooks remove           # undo
 ```
 
-This edits `~/.claude/settings.json`, which is why it is a command you run
-rather than something the cockpit arranges on first start. It **merges** with
-hooks you already have, backs the file up first, and removing it restores the
-file exactly. The hook no-ops when the cockpit is not running.
+This edits `~/.claude/settings.json`, `~/.codex/hooks.json` and `~/.gemini/config/hooks.json`, so it
+is a command you run rather than something the cockpit does by itself. It merges with hooks you
+already have and backs each file up first. The hooks do nothing when no cockpit is running.
+
+Codex skips new hooks until you trust them: run `/hooks` in Codex and approve the `armada-hook`
+entries.
+
+If you open a second cockpit, it takes over the hooks and the first one says so. The first gets
+them back when the second closes.
+
+## Risk log
+
+Commands matching a rule are appended to `~/.armada/gates.jsonl`, readable only by you. An entry
+means the command was about to run, not that anyone approved it. Values that look like credentials
+are removed first; that is best effort, so treat the file as private anyway.
+
+```bash
+armada rules            # which rules are loaded, and from where
+armada rules init       # write ~/.armada/rules.toml to edit; changes apply live
+```
 
 ## License
 

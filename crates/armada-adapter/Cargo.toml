@@ -1,6 +1,6 @@
 [package]
 name = "armada-adapter"
-description = "Agent adapters for Armada. Currently: Claude Code transcript ingestion."
+description = "Agent adapters for Armada. Finds sessions of Claude Code, Codex and agy, and reads what they have done."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,10 +9,6 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-armada-core = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
-# For flock: AGY marks a live conversation by holding a lock on a file.
-rustix = { version = "1", features = ["fs"] }
-tracing = { workspace = true }
+# For flock: agents mark an open conversation by holding a lock on a file.
+rustix = { version = "1", features = ["fs", "process"] }

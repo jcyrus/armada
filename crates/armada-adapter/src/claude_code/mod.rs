@@ -2,25 +2,65 @@
 //!
 //! Two independent sources of truth about a session, with different strengths:
 //!
-//! | | transcript (here) | hooks (later) |
+//! | | transcript (here) | hooks |
 //! |---|---|---|
 //! | history | complete, retroactive | only from installation onward |
 //! | token usage | yes | no |
-//! | can block a tool call | no | **yes** — this is what gates need |
+//! | what it is doing *now* | no | yes |
 //!
-//! The transcript alone is enough to show what an agent has done and what it
-//! cost. Stopping it before it acts needs hooks.
+//! Counts come from the transcript only. Counting from both would report every
+//! tool call twice.
 
-mod activity;
 mod sessions;
 mod transcript;
 
-pub use activity::{Activity, ToolKind, Usage};
 pub use sessions::{
     ExternalSession, ReportedStatus, STATUS_FRESH, SessionKind, default_sessions_dir, discover,
     discover_in,
 };
-pub use transcript::{TranscriptEvent, TranscriptReader, default_projects_dir};
+pub use transcript::{default_projects_dir, transcript_in};
+
+use std::time::SystemTime;
+
+use crate::transcript::TranscriptReader;
+use crate::{Agent, Found, short_duration, system};
+
+/// Claude Code, which keeps a registry of its running sessions.
+pub struct ClaudeCode;
+
+impl Agent for ClaudeCode {
+    fn name(&self) -> &'static str {
+        "claude"
+    }
+
+    fn discover(&mut self) -> Vec<Found> {
+        discover(system::is_alive)
+            .into_iter()
+            .map(|session| Found {
+                agent: self.name(),
+                key: session.pid.to_string(),
+                label: session.label(),
+                needs_you: session.needs_you(),
+                busy_since: match &session.status {
+                    Some((ReportedStatus::Busy, age)) => SystemTime::now().checked_sub(*age),
+                    _ => None,
+                },
+                // The status is a report, not a heartbeat, so it always carries
+                // its age; discovery drops it entirely once stale.
+                status: session
+                    .status
+                    .map(|(s, age)| format!("{} {}", s.label(), short_duration(age))),
+                pid: Some(session.pid),
+                cwd: Some(session.cwd),
+                session: Some(session.session_id),
+            })
+            .collect()
+    }
+
+    fn transcript(&self, session: &str) -> TranscriptReader {
+        transcript_in(session, default_projects_dir())
+    }
+}
 
 /// Mint a session id to pass to `claude --session-id`.
 ///
@@ -54,10 +94,10 @@ fn getrandom(buf: &mut [u8]) {
     // /dev/urandom is always present on the unix platforms Armada targets, but
     // fall back rather than panic: a session id that is merely unique-enough is
     // far better than refusing to start a vessel.
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        if f.read_exact(buf).is_ok() {
-            return;
-        }
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom")
+        && f.read_exact(buf).is_ok()
+    {
+        return;
     }
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

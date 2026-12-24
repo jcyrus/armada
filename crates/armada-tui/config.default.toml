@@ -1,0 +1,58 @@
+# Armada's settings. Everything here is optional: a line that is missing or
+# commented out keeps the value shown. Changes apply while Armada runs.
+
+# Where to look for projects when starting a session, two levels deep.
+#projects = ["~/Projects"]
+
+# The agent offered first when starting a session: claude, codex or agy.
+#agent = "claude"
+
+[notify]
+# Desktop notifications, once you have not typed into Armada for this many
+# seconds.
+#after = 30
+
+# When an agent asks something, and when it finishes its turn.
+#asks = true
+#finished = true
+
+# Agents to stay quiet about, such as ["agy"].
+#mute = []
+
+# Keys for moving around the fleet: a single character, or ^ and a letter for
+# Ctrl. Enter, the arrows, PgUp and PgDn always work. While you type into a
+# session, every key but Ctrl-] goes to the agent.
+[keys]
+#new = "n"
+#needs-you = "g"
+#wall = "w"
+#files = "f"
+#timeline = "t"
+#details = "i"
+#filter = "/"
+#find = "^P"
+#zoom = "z"
+#next = "j"
+#previous = "k"
+#stop = "x"
+#dismiss = "d"
+#mouse = "m"
+#help = "?"
+#quit = "q"
+#stop-all = "Q"
+
+# Colours, as "#rrggbb". An agent's own screen is not affected.
+[theme]
+#background = "#08121f"
+#selection = "#12253a"
+#line = "#243d57"
+#strong = "#dce8f2"
+#text = "#9fb4c8"
+#faint = "#6b849e"
+#accent = "#3fd0c4"
+#needs-you = "#ffb547"
+#good = "#86d17a"
+#bad = "#f06a6f"
+#claude = "#ec8f84"
+#codex = "#86d17a"
+#agy = "#9aa5ff"

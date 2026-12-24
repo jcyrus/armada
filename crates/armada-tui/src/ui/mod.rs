@@ -1,692 +1,467 @@
+//! Draws the cockpit, and says what is under the mouse.
+//!
+//! Every screen is worked out from the state of [`App`] each time. Nothing is
+//! remembered between frames, so what was clicked is found by asking the same
+//! functions that drew it.
+
+mod details;
+mod files;
+mod fleet;
+pub mod layout;
+mod overlay;
+mod terminal;
+mod text;
+pub mod theme;
+mod timeline;
+pub mod wall;
+
+#[cfg(test)]
+mod tests;
+
+use armada_adapter::short_duration;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::layout::{Alignment, Position, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
-use crate::app::{App, Mode, short_id};
-use crate::fleet::{FleetItem, Session, SessionState, short_duration};
-use crate::spawn::{Field, SpawnPrompt};
+use crate::app::{App, Mode};
+use crate::fleet::{Row, Selection, Standing};
+use crate::palette::Command;
+use layout::{Areas, areas, inside};
+use text::{clip, compact};
+use theme::Theme;
 
-/// Dim, for anything the cockpit inferred rather than observed.
-///
-/// Armada must never present a guess in the same register as a fact. This is
-/// the visual half of that rule; the other half is the adapter declaring its
-/// fidelity. Without hooks every state except "exited" is inferred from PTY
-/// quiescence, and every one of them renders in this style.
-const INFERRED: Style = Style::new().fg(Color::DarkGray);
-const OBSERVED: Style = Style::new().fg(Color::Gray);
-const ACCENT: Color = Color::Cyan;
-
-const LEFT_COLUMN_PERCENT: u16 = 45;
-const FLEET_PERCENT: u16 = 40;
-const ACTIVITY_PERCENT: u16 = 30;
-const ARTIFACTS_PERCENT: u16 = 30;
-
-/// Inner dimensions of the preview pane for a terminal of this size.
-///
-/// Shared with `App`, which sizes vessels to it: a vessel renders 1:1 in the
-/// preview rather than cropped, so the two must agree exactly.
-pub fn preview_area(cols: u16, rows: u16) -> (u16, u16) {
-    let body_rows = rows.saturating_sub(2); // header + footer
-    let right_cols = cols.saturating_sub(cols * LEFT_COLUMN_PERCENT / 100);
-    // Both axes lose two cells to the pane border.
-    (
-        right_cols.saturating_sub(2).max(2),
-        body_rows.saturating_sub(2).max(2),
-    )
+/// Something on screen that can be clicked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Hit {
+    Session(Selection),
+    /// The selected session's own screen.
+    Terminal,
+    /// A line of the timeline, counted from the latest.
+    Event(usize),
+    /// A changed file, by its place in the list.
+    File(usize),
+    /// The list of changed files, but none of them.
+    Diff,
 }
 
 pub fn draw(frame: &mut Frame, app: &App) {
-    // There is no gate bar. Nothing is ever blocked, so there is never a
-    // decision pending: a risky command is noticed on the status line and in
-    // the ledger, after it has already been allowed.
-    let root = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(1),
-        ])
-        .split(frame.area());
+    let theme = app.theme();
+    let area = frame.area();
+    frame.render_widget(Block::new().style(theme.base()), area);
 
-    draw_header(frame, root[0], app);
-    draw_body(frame, root[1], app);
-    draw_footer(frame, root[2], app);
-
-    if let Mode::Spawn(prompt) = app.mode() {
-        draw_spawn_modal(frame, frame.area(), prompt);
+    if app.zoomed() {
+        draw_zoomed(frame, app);
+        return;
     }
+
+    let at = areas(area);
+    draw_header(frame, at.header, app);
+    match app.mode() {
+        Mode::Files(files) => files::draw(frame, at.body, app, files),
+        Mode::Timeline(selected) => timeline::draw(frame, at.body, app, Some(*selected)),
+        _ if app.in_wall() => wall::draw(frame, at.body, app),
+        _ => draw_cockpit(frame, &at, app),
+    }
+    if let Some(strip) = at.timeline {
+        match app.mode() {
+            Mode::Timeline(_) => draw_hint(frame, strip, app),
+            _ => timeline::draw(frame, strip, app, None),
+        }
+    }
+    draw_footer(frame, at.footer, app);
+    overlay::draw(frame, area, app);
+}
+
+fn draw_cockpit(frame: &mut Frame, at: &Areas, app: &App) {
+    fleet::draw(frame, at.fleet, app);
+    if let Some(area) = at.terminal {
+        draw_selected(frame, area, app);
+    }
+    if let Some(area) = at.details {
+        details::draw(frame, area, app);
+    }
+}
+
+/// How many lines of a diff a screen this size shows.
+pub fn files_page(screen: Rect) -> usize {
+    files::page(areas(screen).body)
+}
+
+/// What is at this place on a screen this size.
+pub fn hit(app: &App, screen: Rect, place: Position) -> Option<Hit> {
+    if app.zoomed() {
+        return Some(Hit::Terminal);
+    }
+    let at = areas(screen);
+    let on_strip = at.timeline.is_some_and(|strip| strip.contains(place));
+    match app.mode() {
+        Mode::Files(files) => files::hit(at.body, app, files, place),
+        Mode::Timeline(selected) => timeline::hit(at.body, app, Some(*selected), place),
+        _ if on_strip => timeline::hit(at.timeline?, app, None, place),
+        _ if app.in_wall() => wall::hit(at.body, app, place).map(Hit::Session),
+        _ if at.terminal.is_some_and(|t| t.contains(place)) => Some(Hit::Terminal),
+        _ if at.details.is_some_and(|d| d.contains(place)) => {
+            details::hit(at.details?, app, place).map(Hit::File)
+        }
+        _ => fleet::hit(at.fleet, app, place).map(Hit::Session),
+    }
+}
+
+/// A pane with a name. The one that the keyboard is in is lit.
+fn pane<'a>(theme: &Theme, title: impl Into<Line<'a>>, lit: bool) -> Block<'a> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(if lit { theme.accent() } else { theme.line() })
+        .title(title)
+}
+
+/// The name of a pane that is not a session's.
+fn heading(theme: &Theme, name: &str, lit: bool) -> Line<'static> {
+    let style = if lit { theme.accent() } else { theme.faint() };
+    Line::from(Span::styled(format!(" {name} "), style))
+}
+
+/// The mark for what a session is doing. It turns while the session works.
+fn mark(app: &App, row: &Row) -> Span<'static> {
+    const TURNING: [&str; 8] = ["⠋", "⠙", "⠸", "⠴", "⠦", "⠇", "⠏", "⠹"];
+    let theme = app.theme();
+    let turning = TURNING[app.beat() % TURNING.len()];
+    match row.standing {
+        Standing::NeedsYou => Span::styled("●", theme.alert()),
+        Standing::Working if row.observed => Span::styled(turning, theme.accent()),
+        Standing::Working => Span::styled(turning, theme.faint()),
+        Standing::Idle => Span::styled("○", theme.faint()),
+        Standing::Ended => Span::styled("×", theme.faint()),
+    }
+}
+
+/// In a few words: what it asks, runs, or last said, or else its state.
+fn summary(row: &Row) -> String {
+    match (row.standing, row.note) {
+        (_, None) if row.standing == Standing::NeedsYou && row.state == "WAITING" => {
+            "finished".into()
+        }
+        (_, None) => row.state.clone(),
+        (Standing::NeedsYou, Some(note)) if !row.observed => format!("seems to ask: {note}"),
+        (Standing::Working, Some(note)) => {
+            let tool = row.state.strip_prefix("running ").unwrap_or(&row.state);
+            format!("{tool}: {note}")
+        }
+        (_, Some(note)) => note.to_string(),
+    }
+}
+
+/// A line that is `left`, then space, then as much of `right` as there is room
+/// for whole.
+fn spread<'a>(left: Vec<Span<'a>>, right: Vec<Vec<Span<'a>>>, width: u16) -> Line<'a> {
+    let long = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+    let mut room = usize::from(width).saturating_sub(long(&left));
+    let mut kept = Vec::new();
+    for part in right.into_iter().rev() {
+        if long(&part) > room {
+            break;
+        }
+        room -= long(&part);
+        kept.push(part);
+    }
+    let mut spans = left;
+    spans.push(Span::raw(" ".repeat(room)));
+    spans.extend(kept.into_iter().rev().flatten());
+    Line::from(spans)
 }
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
+    let theme = app.theme();
     let fleet = app.fleet();
-    let total = fleet.len();
+    let mut left = vec![Span::styled(" ARMADA ", theme.badge())];
+    let mut say = |text: String, style| left.push(Span::styled(format!("   {text}"), style));
 
-    let mut spans = vec![
-        Span::styled(
-            " ARMADA ",
-            Style::new()
-                .fg(Color::Black)
-                .bg(ACCENT)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw("  "),
-    ];
-
-    let discovered = fleet.items().len() - total;
-
-    if total == 0 && discovered == 0 {
-        spans.push(Span::styled("no agents", INFERRED));
-    } else if total == 0 {
-        spans.push(Span::styled(format!("{discovered} discovered"), OBSERVED));
-    } else {
-        spans.push(Span::styled(
-            format!("{total} vessel{}", if total == 1 { "" } else { "s" }),
-            OBSERVED,
-        ));
-        spans.push(Span::styled("  ·  ", INFERRED));
-        spans.push(Span::styled(
-            format!("{} running", fleet.running()),
-            Style::new().fg(Color::Green),
-        ));
-        if discovered > 0 {
-            spans.push(Span::styled("  ·  ", INFERRED));
-            spans.push(Span::styled(format!("{discovered} discovered"), OBSERVED));
-        }
+    match fleet.total() {
+        0 => say("no agents".into(), theme.faint()),
+        1 => say("1 agent".into(), theme.text()),
+        n => say(format!("{n} agents"), theme.text()),
+    }
+    // The number that matters when you are supervising rather than watching.
+    match fleet.count(Standing::NeedsYou) {
+        0 => {}
+        1 => say("● 1 needs you".into(), theme.alert()),
+        n => say(format!("● {n} need you"), theme.alert()),
+    }
+    match fleet.count(Standing::Working) {
+        0 => {}
+        n => say(format!("{n} working"), theme.accent()),
     }
 
+    // Each of these means the cockpit is less than it appears to be. Saying
+    // nothing would leave you trusting something that is not there.
     if let crate::risk::Source::Broken { .. } = app.rules().source() {
-        // The rules you wrote are not the rules that are running. Saying
-        // nothing here would leave you trusting a file that never loaded —
-        // the same silence that made a forgotten cockpit take two days to find.
-        spans.push(Span::styled("  ·  ", INFERRED));
-        spans.push(Span::styled(
-            "rules.toml unreadable — using defaults",
-            Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
-        ));
+        say("rules.toml unreadable, using defaults".into(), theme.bad());
     }
-
+    if let crate::risk::Source::Broken { .. } = app.config().source() {
+        say("config.toml has a mistake".into(), theme.bad());
+    }
+    if fleet.server().is_none() {
+        say("no tmux, agents stop when Armada quits".into(), theme.bad());
+    }
     if !app.owns_hooks() {
-        // Another cockpit holds the socket a global hook install reports to,
-        // so this one is blind to every session it did not spawn. Silence here
-        // is what made a forgotten window on another tty so hard to find.
-        spans.push(Span::styled("  ·  ", INFERRED));
-        spans.push(Span::styled(
-            "another cockpit owns hooks",
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        ));
+        say("a newer cockpit has the hooks".into(), theme.bad());
     }
 
-    {
-        // The number that matters when you are supervising rather than
-        // watching: how many are actually waiting on you.
-        let waiting = fleet.needing_attention();
-        if waiting > 0 {
-            spans.push(Span::styled("  ·  ", INFERRED));
-            spans.push(Span::styled(
-                format!("{waiting} need you"),
-                Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-            ));
-        }
+    let hours = fleet.tokens_by_hour(app.now());
+    let total: u64 = hours.iter().sum();
+    let mut right = Vec::new();
+    if total > 0 {
+        right.push(vec![Span::styled(text::sparkline(&hours), theme.accent())]);
+        right.push(vec![
+            Span::styled(format!("  {}", compact(total)), theme.strong()),
+            Span::styled(" tokens written in 24h", theme.faint()),
+        ]);
     }
-
-    spans.push(Span::styled(
-        format!("  ·  up {}", short_duration(app.uptime())),
-        INFERRED,
-    ));
-
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
-}
-
-fn draw_body(frame: &mut Frame, area: Rect, app: &App) {
-    let columns = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(LEFT_COLUMN_PERCENT),
-            Constraint::Percentage(100 - LEFT_COLUMN_PERCENT),
-        ])
-        .split(area);
-
-    let left = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage(FLEET_PERCENT),
-            Constraint::Percentage(ACTIVITY_PERCENT),
-            Constraint::Percentage(ARTIFACTS_PERCENT),
-        ])
-        .split(columns[0]);
-
-    draw_fleet(frame, left[0], app);
-    draw_activity(frame, left[1], app);
-    draw_artifacts(frame, left[2], app);
-    draw_preview(frame, columns[1], app);
-}
-
-fn pane(title: &str, focused: bool) -> Block<'static> {
-    let style = if focused {
-        Style::new().fg(ACCENT)
-    } else {
-        INFERRED
-    };
-    Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(style)
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::new()
-                .fg(if focused { ACCENT } else { Color::Gray })
-                .add_modifier(Modifier::BOLD),
-        ))
-}
-
-/// Marker and colour for a session's state. The only observed one is exit.
-fn state_style(state: &SessionState) -> (&'static str, Style) {
-    match state {
-        SessionState::Working => ("●", Style::new().fg(Color::Green)),
-        SessionState::Starting => ("◌", Style::new().fg(Color::Yellow)),
-        SessionState::Quiet(_) => ("○", INFERRED),
-        SessionState::Running { .. } => ("▶", Style::new().fg(ACCENT)),
-        SessionState::Waiting { .. } => (
-            "!",
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        ),
-        SessionState::Attention { .. } => (
-            "!",
-            Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
-        ),
-        SessionState::Exited(r) if r.is_clean() => ("✓", OBSERVED),
-        SessionState::Exited(_) => ("✕", Style::new().fg(Color::Red)),
-    }
-}
-
-fn draw_fleet(frame: &mut Frame, area: Rect, app: &App) {
-    let fleet = app.fleet();
-    let block = pane("FLEET", true);
-
-    if fleet.is_empty() {
-        frame.render_widget(
-            Paragraph::new(vec![
-                Line::from(Span::styled("No vessels yet.", INFERRED)),
-                Line::from(""),
-                Line::from(vec![
-                    Span::styled("Press ", INFERRED),
-                    Span::styled("n", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
-                    Span::styled(" to start one.", INFERRED),
-                ]),
-            ])
-            .block(block)
-            .wrap(Wrap { trim: true }),
-            area,
-        );
-        return;
-    }
-
-    let mut rows: Vec<Line> = Vec::new();
-    let owned_count = fleet.ids().len();
-
-    for (i, item) in fleet.items().into_iter().enumerate() {
-        // A visual break before the sessions Armada does not control, so the
-        // two are never mistaken for one another.
-        if i == owned_count && !fleet.owned_is_empty() {
-            rows.push(Line::from(Span::styled(
-                "── elsewhere on this machine ──",
-                INFERRED,
-            )));
-        }
-        let selected = i == fleet.selected_index();
-        rows.push(match item {
-            FleetItem::Owned(session) => fleet_row(session, selected),
-            FleetItem::External(session) => external_row(session, selected),
-        });
-    }
-
-    frame.render_widget(Paragraph::new(rows).block(block), area);
-}
-
-fn fleet_row(session: &Session, selected: bool) -> Line<'static> {
-    let state = session.state();
-    let (marker, marker_style) = state_style(&state);
-
-    let label_style = if selected {
-        Style::new().fg(Color::White).add_modifier(Modifier::BOLD)
-    } else {
-        OBSERVED
-    };
-
-    Line::from(vec![
-        Span::styled(if selected { "▸" } else { " " }, Style::new().fg(ACCENT)),
-        Span::styled(format!("{marker} "), marker_style),
-        Span::styled(
-            format!("{:<15} ", truncate(&session.label, 15)),
-            label_style,
-        ),
-        // The state is inferred, so it stays dim regardless of selection.
-        Span::styled(
-            format!("{:<12}", state.label()),
-            if state.is_observed() {
-                OBSERVED
-            } else {
-                INFERRED
-            },
-        ),
-        Span::styled(short_duration(session.uptime()), INFERRED),
-    ])
-}
-
-/// A session Armada did not start.
-///
-/// Rendered dim throughout, including when selected. These cannot be attached
-/// to or killed — Armada does not own their terminal — and looking as
-/// controllable as an owned vessel would invite exactly that mistake.
-///
-/// They *can* be gated, once `armada hooks install` has run: a gate travels
-/// over the hook socket and needs no terminal at all.
-fn external_row(session: &crate::fleet::Discovered, selected: bool) -> Line<'static> {
-    let (marker, marker_style) = if session.needs_you() {
-        (
-            "!",
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        )
-    } else {
-        ("\u{25c7}", INFERRED)
-    };
-
-    Line::from(vec![
-        Span::styled(
-            if selected { "\u{25b8}" } else { " " },
-            Style::new().fg(ACCENT),
-        ),
-        Span::styled(format!("{marker} "), marker_style),
-        // The agent is named on every row: Claude and agy expose different
-        // things, and a row that hid which was which would invite the wrong
-        // expectations about what the cockpit can do with it.
-        Span::styled(
-            format!("{:<7}", session.agent),
-            Style::new().fg(Color::Blue),
-        ),
-        Span::styled(
-            format!("{:<15} ", truncate(&session.label, 15)),
-            if selected { OBSERVED } else { INFERRED },
-        ),
-        Span::styled(session.detail(), INFERRED),
-        Span::styled(if session.tmux.is_some() { "  tmux" } else { "" }, INFERRED),
-    ])
-}
-
-fn draw_activity(frame: &mut Frame, area: Rect, app: &App) {
-    let block = pane("ACTIVITY", false);
-    let Some(session) = app.fleet().selected() else {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                "Tools, skills, MCP servers and token spend appear here.",
-                INFERRED,
-            ))
-            .block(block)
-            .wrap(Wrap { trim: true }),
-            area,
-        );
-        return;
-    };
-
-    let activity = &session.activity;
-    let mut lines = Vec::new();
-
-    if activity.total_tool_calls() == 0 {
-        // Three genuinely different situations, and saying the wrong one is a
-        // quiet lie: a plain shell has no transcript at all; a Claude vessel
-        // that has not started writing one yet is not the same thing; and a
-        // live session with nothing to show yet is different again.
-        let msg = if session.session_id.is_some() {
-            "No tool calls yet."
-        } else {
-            "Not a Claude Code vessel — no tool activity to show."
-        };
-        lines.push(Line::from(Span::styled(msg, INFERRED)));
-    } else {
-        for (name, count) in activity.top_tools(4) {
-            lines.push(Line::from(vec![
-                Span::styled(format!("{:<22}", truncate(name, 22)), OBSERVED),
-                Span::styled(format!("{count:>5}"), Style::new().fg(ACCENT)),
-            ]));
-        }
-        if !activity.skills.is_empty() {
-            let names: Vec<_> = activity.skills.keys().cloned().collect();
-            lines.push(Line::from(vec![
-                Span::styled("skills  ", INFERRED),
-                Span::styled(names.join(", "), Style::new().fg(Color::Magenta)),
-            ]));
-        }
-        if !activity.mcp_servers.is_empty() {
-            let names: Vec<_> = activity
-                .mcp_servers
-                .iter()
-                .map(|(s, n)| format!("{s}×{n}"))
-                .collect();
-            lines.push(Line::from(vec![
-                Span::styled("mcp     ", INFERRED),
-                Span::styled(names.join(", "), Style::new().fg(Color::Blue)),
-            ]));
-        }
-        // Only the transcript carries token usage, and an interactive session
-        // writes none. Saying "0 tokens" would be a confident lie; saying
-        // nothing at all would look like the feature is broken.
-        lines.push(Line::from(vec![
-            Span::styled("tokens  ", INFERRED),
-            if session.has_transcript() {
-                Span::styled(
-                    format!(
-                        "{} in / {} out",
-                        compact(activity.usage.total_input()),
-                        compact(activity.usage.output_tokens)
-                    ),
-                    Style::new().fg(Color::Yellow),
-                )
-            } else {
-                Span::styled("not reported by interactive sessions", INFERRED)
-            },
-        ]));
-    }
-
-    frame.render_widget(
-        Paragraph::new(lines).block(block).wrap(Wrap { trim: true }),
-        area,
-    );
-}
-
-fn draw_artifacts(frame: &mut Frame, area: Rect, app: &App) {
-    let lines = match app.fleet().selected() {
-        Some(session) => vec![
-            Line::from(vec![
-                Span::styled("watching ", INFERRED),
-                Span::styled(home_relative(&session.cwd), OBSERVED),
-            ]),
-            Line::from(Span::styled(
-                "Changed files appear here once artifact tracking lands.",
-                INFERRED,
-            )),
-        ],
-        None => vec![Line::from(Span::styled(
-            "Changed files appear here once a vessel is selected.",
-            INFERRED,
-        ))],
-    };
-
-    frame.render_widget(
-        Paragraph::new(lines)
-            .block(pane("ARTIFACTS", false))
-            .wrap(Wrap { trim: true }),
-        area,
-    );
-}
-
-fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
-    let Some(session) = app.fleet().selected() else {
-        frame.render_widget(
-            Paragraph::new(Span::styled("No vessel selected.", INFERRED))
-                .block(pane("PREVIEW", false))
-                .wrap(Wrap { trim: true }),
-            area,
-        );
-        return;
-    };
-
-    let title = format!(
-        "{} · {} · {}",
-        session.label,
-        truncate(&session.command, 20),
-        short_id(&session.id)
-    );
-
-    // The vessel is sized to this pane, so its rows map 1:1. Only the tail is
-    // shown if the pane is shorter than the grid: the interesting output is
-    // always the most recent.
-    let inner_rows = area.height.saturating_sub(2) as usize;
-    let rows = session.grid.rows();
-    let start = rows.len().saturating_sub(inner_rows);
-
-    let lines: Vec<Line> = rows[start..]
-        .iter()
-        .map(|r| Line::from(Span::styled(r.clone(), OBSERVED)))
-        .collect();
-
-    frame.render_widget(Paragraph::new(lines).block(pane(&title, true)), area);
+    right.push(vec![Span::styled(
+        format!("   {} ", app.clock().time(app.now())),
+        theme.strong(),
+    )]);
+    frame.render_widget(spread(left, right, area.width), area);
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
+    let theme = app.theme();
     if let Some(status) = app.status() {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                format!(" {status}"),
-                Style::new().fg(Color::Yellow),
-            )),
-            area,
-        );
+        let line = Line::from(Span::styled(format!(" {status}"), theme.strong()));
+        frame.render_widget(line, area);
         return;
     }
 
-    let bindings: &[(&str, &str)] = match app.mode() {
+    let key = |command| app.keys().hint(&command);
+    let fleet_keys;
+    let keys: &[(&str, &str)] = match app.mode() {
         Mode::Spawn(_) => &[
-            ("type", "filter"),
-            ("↑↓", "select"),
-            ("Tab", "command"),
+            ("type", "to filter"),
+            ("↑↓", "directory"),
+            ("←→", "agent"),
+            ("Tab", "edit command"),
+            ("^R", "continue last session"),
             ("⏎", "start"),
             ("Esc", "cancel"),
         ],
-        _ if app.fleet().selected_external().is_some() => &[
-            ("n", "new"),
-            ("j/k", "select"),
-            // Not "attach": this leaves Armada, and Ctrl-] cannot bring you
-            // back from a session Armada does not own.
-            ("⏎", "jump (leaves armada)"),
-            ("g", "go to waiting"),
-            ("q", "quit"),
+        Mode::Confirm(_) => &[("y", "yes"), ("any other key", "no")],
+        Mode::Focus(_) => &[
+            ("^]", "back to the fleet"),
+            ("⇧PgUp ⇧PgDn", "scroll"),
+            ("everything else", "goes to the agent"),
         ],
-        _ => &[
-            ("n", "new"),
-            ("j/k", "select"),
-            ("⏎", "attach (^] back)"),
-            ("g", "go to waiting"),
-            ("x", "kill"),
-            ("q", "quit"),
+        Mode::Filter => &[("type", "to filter"), ("⏎", "keep"), ("Esc", "clear")],
+        Mode::Palette(_) => &[("↑↓", "choose"), ("⏎", "go"), ("Esc", "cancel")],
+        Mode::Files(_) => &[
+            ("j k", "file"),
+            ("PgUp PgDn", "scroll"),
+            ("Esc", "back to the fleet"),
         ],
+        Mode::Timeline(_) => &[
+            ("j k", "event"),
+            ("⏎", "go to its session"),
+            ("Esc", "back to the fleet"),
+        ],
+        Mode::Help | Mode::Details => &[("Esc", "close")],
+        Mode::Fleet if app.in_wall() => {
+            fleet_keys = vec![
+                ("↑↓←→", "select"),
+                (key(Command::Type), "type"),
+                (key(Command::Zoom), "zoom"),
+                (key(Command::NextWaiting), "needs you"),
+                (key(Command::Wall), "back to the fleet"),
+            ];
+            &fleet_keys
+        }
+        Mode::Fleet => {
+            fleet_keys = vec![
+                (key(Command::Type), "type"),
+                (key(Command::Zoom), "zoom"),
+                (key(Command::New), "new"),
+                (key(Command::NextWaiting), "needs you"),
+                (key(Command::Help), "help"),
+                (key(Command::Quit), "quit"),
+                (key(Command::Wall), "wall"),
+                (key(Command::Files), "files"),
+                (key(Command::Timeline), "timeline"),
+                (key(Command::Filter), "filter"),
+                (key(Command::Palette), "find"),
+            ];
+            &fleet_keys
+        }
     };
-
     let mut spans = Vec::new();
-    for (key, label) in bindings {
-        spans.push(Span::styled(
-            format!(" {key}"),
-            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled(format!(" {label} "), INFERRED));
-    }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
-}
-
-fn draw_spawn_modal(frame: &mut Frame, area: Rect, prompt: &SpawnPrompt) {
-    let modal = centred(area, 70, 60);
-    frame.render_widget(Clear, modal);
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(ACCENT))
-        .title(Span::styled(
-            " START A VESSEL ",
-            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
-        ));
-
-    let inner = block.inner(modal);
-    frame.render_widget(block, modal);
-
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(0),
-        ])
-        .split(inner);
-
-    let field_style = |active: bool| {
-        if active {
-            Style::new().fg(Color::White).add_modifier(Modifier::BOLD)
-        } else {
-            INFERRED
+    let mut room = usize::from(area.width);
+    for (key, label) in keys {
+        let hint = [
+            Span::styled(format!(" {key}"), theme.accent()),
+            Span::styled(format!(" {label}  "), theme.faint()),
+        ];
+        let width: usize = hint.iter().map(Span::width).sum();
+        if width > room {
+            break;
         }
+        room -= width;
+        spans.extend(hint);
+    }
+    frame.render_widget(Line::from(spans), area);
+}
+
+/// What the selected event was, when the timeline itself has the space above.
+fn draw_hint(frame: &mut Frame, area: Rect, app: &App) {
+    let theme = app.theme();
+    let Mode::Timeline(selected) = app.mode() else {
+        return;
     };
-    let caret = |active: bool| if active { "▏" } else { "" };
-
+    let block = pane(theme, heading(theme, "EVENT", false), false);
+    let text = app.timeline().latest().nth(*selected).map(|e| &*e.text);
     frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("dir  ", INFERRED),
-            Span::styled(
-                prompt.filter().to_string(),
-                field_style(prompt.field() == Field::Directory),
-            ),
-            Span::styled(
-                caret(prompt.field() == Field::Directory),
-                Style::new().fg(ACCENT),
-            ),
-        ])),
-        rows[0],
+        Paragraph::new(text.unwrap_or("Nothing has happened yet."))
+            .style(theme.text())
+            .wrap(Wrap { trim: true })
+            .block(block),
+        area,
     );
+}
 
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("run  ", INFERRED),
-            Span::styled(
-                prompt.command().to_string(),
-                field_style(prompt.field() == Field::Command),
-            ),
-            Span::styled(
-                caret(prompt.field() == Field::Command),
-                Style::new().fg(ACCENT),
-            ),
-        ])),
-        rows[1],
-    );
-
-    let visible = prompt.visible();
-    let capacity = rows[3].height as usize;
-    // Keep the selection on screen when the list outgrows the pane.
-    let offset = prompt
-        .selected_index()
-        .saturating_sub(capacity.saturating_sub(1));
-
-    let lines: Vec<Line> = if visible.is_empty() {
-        vec![Line::from(Span::styled(
-            "no matching directories",
-            INFERRED,
-        ))]
-    } else {
-        visible
-            .iter()
-            .enumerate()
-            .skip(offset)
-            .take(capacity)
-            .map(|(i, path)| {
-                let selected = i == prompt.selected_index();
-                Line::from(vec![
-                    Span::styled(if selected { "▸ " } else { "  " }, Style::new().fg(ACCENT)),
-                    Span::styled(
-                        home_relative(path),
-                        if selected {
-                            Style::new().fg(Color::White).add_modifier(Modifier::BOLD)
-                        } else {
-                            OBSERVED
-                        },
-                    ),
-                ])
-            })
-            .collect()
+/// Who a screen belongs to: its mark, name and agent.
+fn title(app: &App, row: &Row, room: usize) -> Line<'static> {
+    let theme = app.theme();
+    let name = match row.standing {
+        Standing::NeedsYou => theme.alert(),
+        _ => theme.strong(),
     };
-
-    frame.render_widget(Paragraph::new(lines), rows[3]);
+    // The command for what Armada started, since that says more.
+    let ran = match &row.key {
+        Selection::Owned(id) => app.fleet().get(id).map(|s| s.command.as_str()),
+        Selection::Discovered(_) => None,
+    };
+    Line::from(vec![
+        Span::raw(" "),
+        mark(app, row),
+        Span::styled(format!(" {}", clip(row.label, room / 2)), name),
+        Span::styled(" · ", theme.faint()),
+        Span::styled(
+            clip(ran.unwrap_or(row.agent), room / 3),
+            theme.agent(row.agent),
+        ),
+        Span::raw(" "),
+    ])
 }
 
-/// A rectangle centred in `area`, sized as a percentage of it.
-fn centred(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
-    let w = area.width * percent_x / 100;
-    let h = area.height * percent_y / 100;
-    Rect {
-        x: area.x + (area.width.saturating_sub(w)) / 2,
-        y: area.y + (area.height.saturating_sub(h)) / 2,
-        width: w,
-        height: h,
+/// The selected session beside the fleet.
+fn draw_selected(frame: &mut Frame, area: Rect, app: &App) {
+    let theme = app.theme();
+    let typing = matches!(app.mode(), Mode::Focus(_));
+    let row = app.fleet().selected_row();
+    let name = match &row {
+        Some(row) => title(app, row, area.width.into()),
+        None => heading(theme, "TERMINAL", false),
+    };
+    let mut block = pane(theme, name, typing);
+    if app.back() > 0 {
+        let back = format!(" {} lines back ", app.back());
+        block = block.title(Line::styled(back, theme.strong()).right_aligned());
+    } else if typing {
+        block = block.title(Line::styled(" typing ", theme.badge()).right_aligned());
     }
+    frame.render_widget(block, area);
+    draw_screen(frame, inside(area), app, row.as_ref(), typing);
 }
 
-/// `~/Projects/armada` rather than `/Users/someone/Projects/armada`.
-fn home_relative(path: &std::path::Path) -> String {
-    let s = path.to_string_lossy().into_owned();
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && s.starts_with(&home) => s.replacen(&home, "~", 1),
-        _ => s,
-    }
-}
+/// One session and one line saying how to get back.
+fn draw_zoomed(frame: &mut Frame, app: &App) {
+    let theme = app.theme();
+    let area = frame.area();
+    let bar = Rect { height: 1, ..area };
+    let row = app.fleet().selected_row();
 
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let kept: String = s.chars().take(max.saturating_sub(1)).collect();
-    format!("{kept}…")
-}
-
-/// Large counts as `1.2k` / `4.8M`: a token total is nine digits wide and
-/// nobody reads the last six.
-fn compact(n: u64) -> String {
-    match n {
-        0..=999 => n.to_string(),
-        1_000..=999_999 => format!("{:.1}k", n as f64 / 1_000.0),
-        _ => format!("{:.1}M", n as f64 / 1_000_000.0),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn preview_is_smaller_than_the_terminal_but_never_degenerate() {
-        let (c, r) = preview_area(200, 50);
-        assert!(c < 200 && r < 50);
-        // vt100 panics below 2x2, so this must never produce a degenerate grid.
-        for (cols, rows) in [(0, 0), (1, 1), (4, 3), (10, 4)] {
-            let (c, r) = preview_area(cols, rows);
-            assert!(c >= 2 && r >= 2, "{cols}x{rows} gave {c}x{r}");
+    let mut left = vec![Span::styled(" ARMADA ", theme.badge())];
+    if let Some(row) = &row {
+        left.extend(title(app, row, area.width.into()).spans);
+        if row.standing == Standing::Working {
+            left.push(Span::styled(clip(&summary(row), 40), theme.faint()));
         }
     }
-
-    #[test]
-    fn truncation_keeps_within_the_limit() {
-        assert_eq!(truncate("short", 10), "short");
-        assert_eq!(truncate("abcdefghij", 5), "abcd…");
-        assert_eq!(truncate("你好世界你好", 3), "你好…");
+    if let Some(status) = app.status() {
+        left.push(Span::styled(format!("  {status}"), theme.strong()));
     }
-
-    #[test]
-    fn counts_compact_predictably() {
-        assert_eq!(compact(0), "0");
-        assert_eq!(compact(999), "999");
-        assert_eq!(compact(1_500), "1.5k");
-        assert_eq!(compact(4_952_152_924), "4952.2M");
+    let mut right = Vec::new();
+    // One of them may be the session on screen, which can speak for itself.
+    let here = usize::from(row.as_ref().map(|r| r.standing) == Some(Standing::NeedsYou));
+    let others = app.fleet().count(Standing::NeedsYou) - here;
+    if app.back() > 0 {
+        let back = format!("  {} lines back", app.back());
+        right.push(vec![Span::styled(back, theme.strong())]);
     }
-
-    #[test]
-    fn centring_stays_inside_the_area() {
-        let area = Rect::new(0, 0, 100, 40);
-        let c = centred(area, 70, 60);
-        assert!(c.x + c.width <= area.width);
-        assert!(c.y + c.height <= area.height);
+    if others > 0 {
+        let text = format!("  ● {others} more need you");
+        right.push(vec![Span::styled(text, theme.alert())]);
     }
+    right.push(vec![
+        Span::styled("  ^]", theme.accent()),
+        Span::styled(" back ", theme.faint()),
+    ]);
+    frame.render_widget(spread(left, right, area.width), bar);
 
-    #[test]
-    fn centring_survives_a_tiny_area() {
-        let c = centred(Rect::new(0, 0, 1, 1), 70, 60);
-        assert!(c.width <= 1 && c.height <= 1);
+    let body = Rect {
+        y: area.y + bar.height.min(area.height),
+        height: area.height.saturating_sub(1),
+        ..area
+    };
+    draw_screen(frame, body, app, row.as_ref(), true);
+}
+
+/// A session's own screen, or why there is none to show.
+fn draw_screen(frame: &mut Frame, area: Rect, app: &App, row: Option<&Row>, typing: bool) {
+    let theme = app.theme();
+    let message = match row {
+        None if app.fleet().is_empty() => "Press n to start an agent.",
+        None => "No session selected.",
+        Some(row) if app.pane_lost(&row.key) => "This pane has closed.",
+        Some(row) => {
+            if let Some(grid) = app.screen(&row.key) {
+                // An agent's screen is drawn on the terminal's own background,
+                // which is what it chose its colours for.
+                frame.render_widget(Clear, area);
+                frame.render_widget(Block::new().style(Style::reset()), area);
+                let cursor = terminal::draw(&grid, area, frame.buffer_mut());
+                if typing
+                    && app.back() == 0
+                    && let Some(cursor) = cursor
+                {
+                    frame.set_cursor_position(cursor);
+                }
+                return;
+            }
+            if row.place == "tmux" {
+                "Opening its pane…"
+            } else {
+                "This session is not running in tmux, so only its own terminal can show it. \
+                 Start agents from Armada with n, or inside tmux, to see and use them here."
+            }
+        }
+    };
+    frame.render_widget(
+        Paragraph::new(message)
+            .style(theme.faint())
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true }),
+        Rect {
+            y: area.y + area.height / 3,
+            height: area.height - area.height / 3,
+            ..area
+        },
+    );
+}
+
+/// How long ago, for something that has a time.
+fn ago(app: &App, at: std::time::SystemTime) -> String {
+    let age = app.now().duration_since(at).unwrap_or_default();
+    match age.as_secs() {
+        0..5 => "now".into(),
+        _ => short_duration(age),
     }
 }

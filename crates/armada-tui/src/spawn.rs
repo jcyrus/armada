@@ -21,6 +21,61 @@ pub enum Outcome {
     },
 }
 
+/// Split a command into words as a shell would, so that an argument with spaces
+/// can be quoted. Nothing else a shell does happens here.
+pub fn words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote: Option<char> = None;
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some('"'), '\\') if matches!(chars.peek(), Some('"' | '\\')) => {
+                word.get_or_insert_default().extend(chars.next());
+            }
+            (None, '\\') => word.get_or_insert_default().extend(chars.next()),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None, _) if c.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+/// How to start each agent, afresh or where its last session in the directory
+/// left off.
+const AGENTS: &[(&str, &str)] = &[
+    ("claude", "claude --continue"),
+    ("codex", "codex resume --last"),
+    ("agy", "agy --continue"),
+];
+
+pub fn known_agent(name: &str) -> Option<&'static str> {
+    AGENTS.iter().map(|(n, _)| *n).find(|n| *n == name)
+}
+
+/// The agents that can be started here, or the usual one if none are found, so
+/// that the prompt says something rather than nothing.
+pub fn installed_agents() -> Vec<&'static str> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    let found: Vec<&str> = AGENTS
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| dirs.iter().any(|dir| dir.join(name).is_file()))
+        .collect();
+    if found.is_empty() {
+        vec![AGENTS[0].0]
+    } else {
+        found
+    }
+}
+
 /// The "start a vessel" modal: pick a directory, confirm a command.
 ///
 /// Ad-hoc rather than a config file. Starting an agent is something you do in
@@ -32,36 +87,81 @@ pub struct SpawnPrompt {
     matches: Vec<usize>,
     selected: usize,
     command: String,
+    agents: Vec<&'static str>,
     field: Field,
 }
 
 impl SpawnPrompt {
-    pub fn new(candidates: Vec<PathBuf>, default_command: &str) -> Self {
+    pub fn new(candidates: Vec<PathBuf>, agents: Vec<&'static str>) -> Self {
         let mut prompt = Self {
             candidates,
             filter: String::new(),
             matches: Vec::new(),
             selected: 0,
-            command: default_command.to_string(),
+            command: agents.first().copied().unwrap_or_default().to_string(),
+            agents,
             field: Field::Directory,
         };
         prompt.refilter();
         prompt
     }
 
-    /// Directories worth offering: the current one, plus everything one and two
-    /// levels under `~/Projects`.
-    pub fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
-        let mut out = Vec::new();
+    /// Offer this agent first, if it is there.
+    pub fn starting_with(mut self, agent: Option<&str>) -> Self {
+        if let Some(agent) = agent.filter(|a| self.agents.contains(a)) {
+            self.set_command(agent, false);
+        }
+        self
+    }
+
+    /// Directories worth offering: where agents were lately started, then the
+    /// current one and everything one and two levels under `roots`.
+    pub fn discover(recent: &[PathBuf], roots: &[PathBuf]) -> Vec<PathBuf> {
+        let mut rest = Vec::new();
         if let Ok(cwd) = std::env::current_dir() {
-            out.push(cwd);
+            rest.push(cwd);
         }
         for root in roots {
-            collect_dirs(root, 2, &mut out);
+            collect_dirs(root, 2, &mut rest);
         }
-        out.sort();
-        out.dedup();
-        out
+        rest.sort();
+        rest.dedup();
+        rest.retain(|dir| !recent.contains(dir));
+        recent.iter().cloned().chain(rest).collect()
+    }
+
+    pub fn agents(&self) -> &[&'static str] {
+        &self.agents
+    }
+
+    /// The agent the command starts, if it is one of those offered.
+    pub fn agent(&self) -> Option<&'static str> {
+        let program = self.command.split_whitespace().next()?;
+        self.agents.iter().copied().find(|a| *a == program)
+    }
+
+    /// Whether the command picks up where the last session left off.
+    pub fn resumes(&self) -> bool {
+        AGENTS.iter().any(|(_, resume)| *resume == self.command)
+    }
+
+    fn choose_agent(&mut self, step: usize) {
+        let n = self.agents.len();
+        let next = match self.agent() {
+            Some(a) => {
+                let i = self.agents.iter().position(|x| *x == a).unwrap_or(0);
+                (i + step) % n
+            }
+            None => 0,
+        };
+        let resumes = self.resumes();
+        self.set_command(self.agents[next], resumes);
+    }
+
+    fn set_command(&mut self, agent: &str, resume: bool) {
+        if let Some((fresh, resumed)) = AGENTS.iter().find(|(name, _)| *name == agent) {
+            self.command = (if resume { resumed } else { fresh }).to_string();
+        }
     }
 
     pub fn filter(&self) -> &str {
@@ -125,6 +225,20 @@ impl SpawnPrompt {
                 }
                 Outcome::Pending
             }
+            Key::Right if !self.agents.is_empty() => {
+                self.choose_agent(1);
+                Outcome::Pending
+            }
+            Key::Left if !self.agents.is_empty() => {
+                self.choose_agent(self.agents.len() - 1);
+                Outcome::Pending
+            }
+            Key::Ctrl('r') => {
+                if let Some(agent) = self.agent() {
+                    self.set_command(agent, !self.resumes());
+                }
+                Outcome::Pending
+            }
             Key::Backspace => {
                 match self.field {
                     Field::Directory => {
@@ -144,6 +258,18 @@ impl SpawnPrompt {
                         self.refilter();
                     }
                     Field::Command => self.command.push(*c),
+                }
+                Outcome::Pending
+            }
+            // A path or a command, pasted. Neither has a second line.
+            Key::Paste(text) => {
+                let line = text.lines().next().unwrap_or("");
+                match self.field {
+                    Field::Directory => {
+                        self.filter.push_str(line);
+                        self.refilter();
+                    }
+                    Field::Command => self.command.push_str(line),
                 }
                 Outcome::Pending
             }
@@ -202,14 +328,31 @@ fn collect_dirs(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn quoted_arguments_stay_whole() {
+        for (command, expected) in [
+            (
+                "claude  --model haiku ",
+                &["claude", "--model", "haiku"][..],
+            ),
+            ("a 'Bash(git *)' b", &["a", "Bash(git *)", "b"]),
+            (r#"a --p="x \"y\" 'z'" ''"#, &["a", r#"--p=x "y" 'z'"#, ""]),
+            (r"a my\ dir '\n'", &["a", "my dir", r"\n"]),
+            ("a 'not closed", &["a", "not closed"]),
+            ("  ", &[]),
+        ] {
+            assert_eq!(words(command), expected, "{command}");
+        }
+    }
+
     fn prompt() -> SpawnPrompt {
         SpawnPrompt::new(
             vec![
                 PathBuf::from("/Users/x/Projects/opensource/armada"),
-                PathBuf::from("/Users/x/Projects/hipstaff.asia"),
-                PathBuf::from("/Users/x/Projects/giftmarket-vn"),
+                PathBuf::from("/Users/x/Projects/kelpstaff.asia"),
+                PathBuf::from("/Users/x/Projects/tidemarket-vn"),
             ],
-            "claude",
+            vec!["claude", "codex", "agy"],
         )
     }
 
@@ -241,7 +384,7 @@ mod tests {
     #[test]
     fn filtering_is_case_insensitive() {
         let mut p = prompt();
-        for c in "HIPSTAFF".chars() {
+        for c in "KELPSTAFF".chars() {
             p.on_key(&Key::Char(c));
         }
         assert_eq!(p.visible().len(), 1);
@@ -277,12 +420,12 @@ mod tests {
     #[test]
     fn enter_launches_the_selected_directory() {
         let mut p = prompt();
-        for c in "gift".chars() {
+        for c in "tide".chars() {
             p.on_key(&Key::Char(c));
         }
         match p.on_key(&Key::Enter) {
             Outcome::Launch { cwd, command } => {
-                assert!(cwd.ends_with("giftmarket-vn"));
+                assert!(cwd.ends_with("tidemarket-vn"));
                 assert_eq!(command, "claude");
             }
             other => panic!("expected a launch, got {other:?}"),
@@ -303,6 +446,30 @@ mod tests {
         assert_eq!(p.command(), "sh");
         // The filter is untouched while editing the command.
         assert_eq!(p.filter(), "");
+    }
+
+    #[test]
+    fn arrows_choose_the_agent_and_ctrl_r_continues_its_last_session() {
+        let mut p = prompt();
+        p.on_key(&Key::Right);
+        assert_eq!(p.command(), "codex");
+        p.on_key(&Key::Ctrl('r'));
+        assert_eq!(p.command(), "codex resume --last");
+        assert_eq!((p.agent(), p.resumes()), (Some("codex"), true));
+        p.on_key(&Key::Right);
+        assert_eq!(p.command(), "agy --continue");
+        p.on_key(&Key::Right);
+        p.on_key(&Key::Ctrl('r'));
+        assert_eq!(p.command(), "claude");
+        p.on_key(&Key::Left);
+        assert_eq!(p.command(), "agy");
+    }
+
+    #[test]
+    fn recent_directories_come_first_and_only_once() {
+        let here = std::env::current_dir().unwrap();
+        let found = SpawnPrompt::discover(&["/zzz".into(), here.clone()], &[]);
+        assert_eq!(found, [PathBuf::from("/zzz"), here]);
     }
 
     #[test]

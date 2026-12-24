@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use armada_core::{Geometry, TermFrame};
 
@@ -26,7 +26,23 @@ use crate::sink::OutputSink;
 /// thing. This does assume frame emission is rate-limited; an emitter spinning
 /// on [`next_frame`](Self::next_frame) in a tight loop would starve the reader.
 #[derive(Clone)]
-pub struct SharedGrid(Arc<Mutex<Grid>>);
+pub struct SharedGrid(Arc<Inner>);
+
+struct Inner {
+    grid: Mutex<Grid>,
+    /// Called after new output has been parsed. See [`SharedGrid::on_output`].
+    notify: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl Inner {
+    /// A poisoned lock here means a thread panicked mid-parse. The grid may be
+    /// mid-escape-sequence but is structurally intact, and refusing to serve it
+    /// would take the whole vessel down over a recoverable glitch. Worst case
+    /// the next keyframe repairs the display.
+    fn lock(&self) -> MutexGuard<'_, Grid> {
+        self.grid.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
 
 impl SharedGrid {
     pub fn new(geometry: Geometry) -> Self {
@@ -34,22 +50,39 @@ impl SharedGrid {
     }
 
     pub fn with_scrollback(geometry: Geometry, scrollback: usize) -> Self {
-        Self(Arc::new(Mutex::new(Grid::with_scrollback(
-            geometry, scrollback,
-        ))))
+        Self(Arc::new(Inner {
+            grid: Mutex::new(Grid::with_scrollback(geometry, scrollback)),
+            notify: OnceLock::new(),
+        }))
     }
 
-    /// A poisoned lock here means a thread panicked mid-parse. The grid may be
-    /// mid-escape-sequence but is structurally intact, and refusing to serve it
-    /// would take the whole vessel down over a recoverable glitch. Worst case
-    /// the next keyframe repairs the display.
     fn lock(&self) -> MutexGuard<'_, Grid> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.0.lock()
+    }
+
+    /// Be told when there is something new to draw, rather than polling for it.
+    ///
+    /// Runs on the PTY reader thread, outside the grid lock, so it must not
+    /// block. Only the first callback is kept.
+    pub fn on_output(&self, notify: impl Fn() + Send + Sync + 'static) {
+        let _ = self.0.notify.set(Box::new(notify));
     }
 
     /// A sink that feeds this grid. Hand it to [`crate::Vessel::spawn`].
     pub fn sink(&self) -> GridSink {
         GridSink(Arc::clone(&self.0))
+    }
+
+    /// Feed output that did not come from a PTY, all at once: nobody can see a
+    /// half-applied screen.
+    pub fn sink_bytes(&self, bytes: &[u8]) {
+        self.sink().on_bytes(bytes);
+    }
+
+    /// Read the screen cell by cell, for a renderer. Output waits while `f`
+    /// runs, so it should do no more than copy.
+    pub fn read<T>(&self, f: impl FnOnce(&vt100::Screen) -> T) -> T {
+        f(self.lock().screen())
     }
 
     pub fn next_frame(&self) -> Option<TermFrame> {
@@ -136,14 +169,14 @@ impl std::fmt::Debug for SharedGrid {
 }
 
 /// Feeds PTY bytes into a [`SharedGrid`], losslessly, on the reader thread.
-pub struct GridSink(Arc<Mutex<Grid>>);
+pub struct GridSink(Arc<Inner>);
 
 impl OutputSink for GridSink {
     fn on_bytes(&mut self, bytes: &[u8]) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .process(bytes);
+        self.0.lock().process(bytes);
+        if let Some(notify) = self.0.notify.get() {
+            notify();
+        }
     }
 }
 
@@ -157,6 +190,17 @@ mod tests {
         let mut sink = grid.sink();
         sink.on_bytes(b"hello from the reader thread");
         assert!(grid.contents().contains("hello from the reader thread"));
+    }
+
+    #[test]
+    fn output_is_announced_once_it_can_be_read() {
+        let grid = SharedGrid::with_scrollback(Geometry::new(40, 10), 50);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (g, s) = (grid.clone(), Arc::clone(&seen));
+        // Reading the grid here also proves the lock is not held.
+        grid.on_output(move || s.lock().unwrap().push(g.contents()));
+        grid.sink().on_bytes(b"ready");
+        assert_eq!(*seen.lock().unwrap(), vec!["ready".to_string()]);
     }
 
     #[test]

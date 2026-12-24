@@ -8,7 +8,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 
-use armada_adapter::claude_code::{Activity, ToolKind, TranscriptEvent, TranscriptReader};
+use armada_adapter::activity::{Activity, Phase, ToolKind, TranscriptEvent};
+use armada_adapter::claude_code::transcript_in;
+use armada_adapter::transcript::TranscriptReader;
 
 const SESSION: &str = "9861977e-ffea-4fac-ad4f-d6f16307568c";
 
@@ -39,7 +41,7 @@ impl Fixture {
     }
 
     fn reader(&self) -> TranscriptReader {
-        TranscriptReader::with_projects_dir(SESSION, &self.root)
+        transcript_in(SESSION, &self.root)
     }
 
     fn append(&self, text: &str) {
@@ -55,6 +57,20 @@ impl Fixture {
     fn append_line(&self, line: &str) {
         self.append(&format!("{line}\n"));
     }
+}
+
+/// The events that are totted up, leaving out the running commentary.
+fn counted(reader: &mut TranscriptReader) -> Vec<TranscriptEvent> {
+    let mut events = reader.poll();
+    events.retain(|e| {
+        matches!(
+            e,
+            TranscriptEvent::ToolUse { .. }
+                | TranscriptEvent::Usage(_)
+                | TranscriptEvent::UsageMore(_)
+        )
+    });
+    events
 }
 
 impl Drop for Fixture {
@@ -80,7 +96,7 @@ fn a_missing_transcript_is_not_an_error() {
     // A freshly spawned vessel has no transcript for a second or so.
     let fx = Fixture::new("missing");
     let mut reader = fx.reader();
-    assert!(reader.poll().is_empty());
+    assert!(counted(&mut reader).is_empty());
     assert!(!reader.is_live());
     assert!(reader.path().is_none());
 }
@@ -89,11 +105,11 @@ fn a_missing_transcript_is_not_an_error() {
 fn the_transcript_is_found_once_it_appears() {
     let fx = Fixture::new("appears");
     let mut reader = fx.reader();
-    assert!(reader.poll().is_empty(), "nothing to read yet");
+    assert!(counted(&mut reader).is_empty(), "nothing to read yet");
 
     fx.append_line(&assistant_tool("Bash", r#"{"command":"ls"}"#));
 
-    let events = reader.poll();
+    let events = counted(&mut reader);
     assert_eq!(events.len(), 1);
     assert!(reader.is_live());
     assert_eq!(reader.path().unwrap(), fx.transcript);
@@ -105,16 +121,16 @@ fn tailing_never_replays_events() {
     let mut reader = fx.reader();
 
     fx.append_line(&assistant_tool("Bash", "{}"));
-    assert_eq!(reader.poll().len(), 1);
+    assert_eq!(counted(&mut reader).len(), 1);
 
     // Nothing new: polling again must yield nothing rather than the same event.
-    assert!(reader.poll().is_empty());
+    assert!(counted(&mut reader).is_empty());
 
     fx.append_line(&assistant_tool("Read", "{}"));
     fx.append_line(&assistant_tool("Edit", "{}"));
-    let events = reader.poll();
+    let events = counted(&mut reader);
     assert_eq!(events.len(), 2);
-    assert!(reader.poll().is_empty());
+    assert!(counted(&mut reader).is_empty());
 }
 
 #[test]
@@ -129,13 +145,13 @@ fn a_half_written_line_is_held_until_it_is_complete() {
 
     fx.append(head);
     assert!(
-        reader.poll().is_empty(),
+        counted(&mut reader).is_empty(),
         "an incomplete record must not be parsed"
     );
 
     fx.append(tail);
     fx.append("\n");
-    let events = reader.poll();
+    let events = counted(&mut reader);
     assert_eq!(events.len(), 1, "the record should arrive once completed");
     assert_eq!(
         events[0],
@@ -159,7 +175,7 @@ fn unparseable_and_unrelated_records_are_skipped() {
     );
     fx.append_line(&assistant_tool("Bash", "{}"));
 
-    let events = reader.poll();
+    let events = counted(&mut reader);
     assert_eq!(
         events.len(),
         1,
@@ -177,7 +193,7 @@ fn tool_kinds_are_classified_from_the_stream() {
     fx.append_line(&assistant_tool("Skill", r#"{"skill":"artifact-design"}"#));
 
     let mut activity = Activity::default();
-    activity.apply_all(&reader.poll());
+    activity.apply_all(&counted(&mut reader));
 
     assert_eq!(activity.total_tool_calls(), 3);
     assert_eq!(activity.mcp_servers.get("claude-in-chrome"), Some(&1));
@@ -193,7 +209,7 @@ fn usage_accumulates_across_turns() {
     fx.append_line(&assistant_usage(20, 10, 2000));
 
     let mut activity = Activity::default();
-    activity.apply_all(&reader.poll());
+    activity.apply_all(&counted(&mut reader));
 
     assert_eq!(activity.turns, 2);
     assert_eq!(activity.usage.input_tokens, 120);
@@ -203,20 +219,44 @@ fn usage_accumulates_across_turns() {
 }
 
 #[test]
+fn a_reply_split_over_several_records_is_counted_once() {
+    let fx = Fixture::new("repeat");
+    let mut reader = fx.reader();
+    let record = |id: &str, output: u64| {
+        format!(
+            r#"{{"type":"assistant","message":{{"id":"{id}","content":[],"usage":{{"input_tokens":100,"output_tokens":{output}}}}}}}"#
+        )
+    };
+
+    let mut activity = Activity::default();
+    fx.append_line(&record("msg_1", 50));
+    fx.append_line(&record("msg_1", 50));
+    activity.apply_all(&counted(&mut reader));
+    // The repeat can equally arrive in a later poll, or with more output.
+    fx.append_line(&record("msg_1", 70));
+    fx.append_line(&record("msg_2", 5));
+    activity.apply_all(&counted(&mut reader));
+
+    assert_eq!(activity.turns, 2);
+    assert_eq!(activity.usage.input_tokens, 200);
+    assert_eq!(activity.usage.output_tokens, 75);
+}
+
+#[test]
 fn a_replaced_transcript_is_reread_from_the_start() {
     let fx = Fixture::new("truncate");
     let mut reader = fx.reader();
 
     fx.append_line(&assistant_tool("Bash", "{}"));
     fx.append_line(&assistant_tool("Read", "{}"));
-    assert_eq!(reader.poll().len(), 2);
+    assert_eq!(counted(&mut reader).len(), 2);
 
     // Shorter than our offset: the file was replaced, so the offset is
     // meaningless and starting over is the only correct response.
     File::create(&fx.transcript).unwrap();
     fx.append_line(&assistant_tool("Edit", "{}"));
 
-    let events = reader.poll();
+    let events = counted(&mut reader);
     assert_eq!(events.len(), 1);
     assert_eq!(
         events[0],
@@ -224,6 +264,45 @@ fn a_replaced_transcript_is_reread_from_the_start() {
             name: "Edit".into(),
             kind: ToolKind::Builtin
         }
+    );
+}
+
+#[test]
+fn a_turn_is_followed_from_question_to_answer() {
+    let fx = Fixture::new("phase");
+    let mut reader = fx.reader();
+    let mut activity = Activity::default();
+    let mut after = |line: &str| {
+        fx.append_line(line);
+        activity.apply_all(&reader.poll());
+        activity.phase
+    };
+
+    assert_eq!(
+        after(r#"{"type":"user","message":{"content":"do it"}}"#),
+        Some(Phase::Working)
+    );
+    assert_eq!(
+        after(r#"{"type":"assistant","message":{"stop_reason":"tool_use","content":[]}}"#),
+        Some(Phase::Working)
+    );
+    // A subagent finishing is not the session finishing.
+    assert_eq!(
+        after(
+            r#"{"type":"assistant","isSidechain":true,"message":{"stop_reason":"end_turn","content":[]}}"#
+        ),
+        Some(Phase::Working)
+    );
+    // No hook reports this, so the transcript is the only place to learn it.
+    assert_eq!(
+        after(
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#
+        ),
+        Some(Phase::Interrupted)
+    );
+    assert_eq!(
+        after(r#"{"type":"assistant","message":{"stop_reason":"end_turn","content":[]}}"#),
+        Some(Phase::Idle)
     );
 }
 
@@ -243,7 +322,7 @@ fn multiple_events_in_one_record_are_all_emitted() {
             .as_str(),
     );
 
-    let events = reader.poll();
+    let events = counted(&mut reader);
     assert_eq!(events.len(), 3, "two tools and one usage: {events:?}");
 }
 
@@ -274,11 +353,8 @@ fn scan_real_transcripts() {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            let mut reader = TranscriptReader::with_projects_dir(
-                stem.to_string(),
-                project.path().parent().unwrap(),
-            );
-            total.apply_all(&reader.poll());
+            let mut reader = transcript_in(stem.to_string(), project.path().parent().unwrap());
+            total.apply_all(&counted(&mut reader));
             sessions += 1;
         }
     }

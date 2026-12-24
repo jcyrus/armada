@@ -1,0 +1,616 @@
+//! The whole screen, drawn from made-up sessions and compared with what it
+//! looked like last time.
+//!
+//! After an intended change, `ARMADA_BLESS=1 cargo test -p armada-tui` accepts
+//! the new pictures. Read the difference before committing it.
+
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
+
+use armada_adapter::Found;
+use armada_adapter::activity::{Activity, Limit, Phase, ToolKind, TranscriptEvent, Usage};
+use armada_pty::{Geometry, SharedGrid};
+use armada_tmux::{LensEvent, Server, Target};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Position;
+use ratatui::style::{Color, Modifier};
+
+use super::theme::{Depth, Theme};
+use crate::app::{App, Mode};
+use crate::fleet::{Discovered, Selection};
+use crate::hooks::HookEvent;
+use crate::input::KeyDecoder;
+use crate::locate::Place;
+use crate::repo::{Changes, FileChange, RepoEvent};
+use crate::timeline::{Entry, Kind};
+
+const WIDE: (u16, u16) = (233, 48);
+const USUAL: (u16, u16) = (114, 48);
+const SMALL: (u16, u16) = (80, 24);
+
+fn noon() -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(20_000 * 86_400 + 12 * 3600)
+}
+
+fn session(agent: &'static str, name: &str, place: Place) -> Discovered {
+    let found = Found {
+        agent,
+        key: name.into(),
+        session: Some(name.into()),
+        label: name.into(),
+        pid: None,
+        cwd: Some(PathBuf::from("/work").join(name)),
+        status: None,
+        needs_you: false,
+        busy_since: None,
+    };
+    Discovered::new(found, place)
+}
+
+fn activity(phase: Phase) -> Activity {
+    let mut activity = Activity::default();
+    let tool = |name: &str| TranscriptEvent::ToolUse {
+        name: name.into(),
+        kind: ToolKind::classify(name, &serde_json::Value::Null),
+    };
+    for (name, n) in [("Bash", 40), ("Edit", 12), ("mcp__github__get_pr", 3)] {
+        for _ in 0..n {
+            activity.apply(&tool(name));
+        }
+    }
+    for hours_ago in [0, 1, 2, 5, 9, 23] {
+        activity.apply_all(&[
+            TranscriptEvent::At(noon() - Duration::from_secs(hours_ago * 3600)),
+            TranscriptEvent::Usage(Usage {
+                input_tokens: 90_000,
+                output_tokens: 1_000 * (hours_ago + 1),
+                ..Default::default()
+            }),
+        ]);
+    }
+    activity.hourly.clear();
+    for (i, n) in [(0u64, 6_000), (1, 9_000), (2, 1_000), (7, 4_000)] {
+        activity.hourly.insert(20_000 * 24 + 12 - i, n);
+    }
+    activity.model = Some("model-x".into());
+    activity.context = Some((90_000, Some(200_000)));
+    activity.phase = Some(phase);
+    activity.edited.insert("/work/reef/src/ui/mod.rs".into());
+    activity
+}
+
+/// A cockpit with something of everything in it.
+fn staged(size: (u16, u16)) -> App {
+    let mut app = App::alone(size, Some(Server::users()));
+    app.stopped_at = Some(noon());
+
+    let pane = |id: &str| Place::Pane(id.into());
+    app.fleet_mut().set_discovered(vec![
+        session("claude", "reef", pane("%1")),
+        session("codex", "harbour", pane("%2")),
+        session("agy", "lagoon", pane("%3")),
+        session(
+            "claude",
+            "a-name-that-is-far-too-long-for-the-list",
+            Place::Elsewhere,
+        ),
+        session("codex", "\u{6f6e}\u{6c50}", pane("%4")),
+    ]);
+    app.fleet_mut()
+        .set_activity("reef".into(), activity(Phase::Working));
+    let mut limited = activity(Phase::Working);
+    let hour = Duration::from_secs(3600);
+    limited.limits = [(hour * 5, 16), (hour * 168, 91)]
+        .map(|(window, used_percent)| Limit {
+            window,
+            used_percent,
+        })
+        .to_vec();
+    app.fleet_mut().set_activity("harbour".into(), limited);
+    app.fleet_mut().apply_hook(&HookEvent::Permission {
+        session_id: "reef".into(),
+        tool_name: "Bash".into(),
+        summary: Some("cargo test --workspace --all-features -- --nocapture".into()),
+    });
+    app.fleet_mut().apply_hook(&HookEvent::PreToolUse {
+        session_id: "harbour".into(),
+        tool_name: "Bash".into(),
+        summary: Some("pnpm build".into()),
+    });
+    app.tick();
+
+    for (id, text) in [
+        (
+            "%1",
+            "\x1b[31mred\x1b[0m plain \x1b[44mblue ground\x1b[0m\r\nMay I run this?\r\n> ",
+        ),
+        ("%2", "building\u{2026}"),
+    ] {
+        let grid = SharedGrid::with_scrollback(Geometry::new(70, 20), 0);
+        grid.sink_bytes(text.as_bytes());
+        app.on_lens(LensEvent::Shown {
+            target: Target {
+                server: Server::users(),
+                pane: id.into(),
+                back: 0,
+            },
+            grid,
+            oldest: false,
+        });
+    }
+    let file = |path: &str, status, lines| FileChange {
+        path: path.into(),
+        status,
+        lines,
+    };
+    app.on_repo(RepoEvent::Changes(Changes {
+        cwd: "/work/reef".into(),
+        root: Some("/work/reef".into()),
+        branch: "cockpit".into(),
+        files: vec![
+            file("src/ui/mod.rs", 'M', Some((42, 7))),
+            file("src/old.rs", 'D', Some((0, 90))),
+            file("notes/", '?', None),
+        ],
+    }));
+    for (minutes, kind, label, agent, text) in [
+        (61, Kind::Began, "harbour", "codex", "started"),
+        (12, Kind::Finished, "lagoon", "agy", "All 12 tests pass."),
+        (
+            3,
+            Kind::Risky,
+            "harbour",
+            "codex",
+            "force-push: git push --force",
+        ),
+        (
+            0,
+            Kind::Asked,
+            "reef",
+            "claude",
+            "wants to use Bash: cargo test",
+        ),
+    ] {
+        app.timeline_mut().add(Entry {
+            at: noon() - Duration::from_secs(minutes * 60),
+            kind,
+            key: Some(Selection::Discovered(format!("{agent}:{label}"))),
+            label: label.into(),
+            agent: agent.into(),
+            text: text.into(),
+        });
+    }
+    app
+}
+
+fn keys(app: &mut App, bytes: &[u8]) {
+    for event in KeyDecoder::new().feed(bytes) {
+        app.on_event(&event);
+    }
+}
+
+fn drawn(app: &App, (cols, rows): (u16, u16)) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(cols, rows)).unwrap();
+    terminal.draw(|frame| super::draw(frame, app)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn text(buffer: &Buffer) -> String {
+    let mut out = String::new();
+    for y in 0..buffer.area.height {
+        let mut line = String::new();
+        let mut skip = 0;
+        for x in 0..buffer.area.width {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            let symbol = buffer[(x, y)].symbol();
+            skip = unicode_width::UnicodeWidthStr::width(symbol).saturating_sub(1);
+            line.push_str(symbol);
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+#[track_caller]
+fn matches(name: &str, app: &App, size: (u16, u16)) {
+    let seen = text(&drawn(app, size));
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src/ui/snapshots")
+        .join(format!("{name}.txt"));
+    if std::env::var_os("ARMADA_BLESS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &seen).unwrap();
+    }
+    let known = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(seen == known, "{name} looks different now:\n{seen}");
+}
+
+#[test]
+fn the_cockpit_at_every_size() {
+    for (name, size) in [("wide", WIDE), ("usual", USUAL), ("small", SMALL)] {
+        matches(name, &staged(size), size);
+    }
+}
+
+#[test]
+fn every_other_screen() {
+    for (name, size, typed) in [
+        ("wall", WIDE, &b"w"[..]),
+        ("files", USUAL, b"f"),
+        ("files-small", SMALL, b"f"),
+        ("timeline", USUAL, b"tj"),
+        ("details", USUAL, b"i"),
+        ("help", USUAL, b"?"),
+        ("help-small", SMALL, b"?"),
+        ("palette", USUAL, b"\x10ti"),
+        ("filter", USUAL, b"/codex"),
+        ("typing", USUAL, b"\r"),
+        ("zoomed", SMALL, b"\r"),
+    ] {
+        let mut app = staged(size);
+        keys(&mut app, typed);
+        if let Mode::Files(_) = app.mode() {
+            let lines = "diff --git a/x b/x\n@@ -1 +1,2 @@\n-old\n+new\n+more\n same";
+            app.on_repo(RepoEvent::Diff {
+                path: "src/ui/mod.rs".into(),
+                lines: lines.lines().map(String::from).collect(),
+            });
+        }
+        matches(name, &app, size);
+    }
+}
+
+#[test]
+fn nothing_breaks_however_small_the_screen() {
+    for cols in [0, 1, 2, 7, 30, 90, 180] {
+        for rows in [0, 1, 2, 3, 9, 36] {
+            for typed in [
+                &b""[..],
+                b"w",
+                b"f",
+                b"t",
+                b"i",
+                b"?",
+                b"n",
+                b"\x10",
+                b"/",
+                b"\r",
+                b"z",
+                b"x",
+            ] {
+                let mut app = staged((cols, rows));
+                keys(&mut app, typed);
+                drawn(&app, (cols, rows));
+                super::hit(
+                    &app,
+                    ratatui::layout::Rect::new(0, 0, cols, rows),
+                    Position::new(1, 1),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_agents_screen_keeps_its_own_colours_and_ground() {
+    let buffer = drawn(&staged(USUAL), USUAL);
+    let start = (0..USUAL.0)
+        .find(|x| buffer[(*x, 2)].symbol() == "r" && buffer[(*x + 1, 2)].symbol() == "e" && *x > 34)
+        .expect("the agent's first line");
+    assert_eq!(buffer[(start, 2)].fg, Color::Indexed(1));
+    assert_eq!(buffer[(start, 2)].bg, Color::Reset);
+    assert_eq!(buffer[(start + 5, 2)].fg, Color::Reset);
+    assert_eq!(buffer[(start + 60, 20)].bg, Color::Reset, "below it too");
+    assert!(
+        matches!(buffer[(1, 1)].bg, Color::Rgb(..)),
+        "but not the rest"
+    );
+}
+
+#[test]
+fn without_colour_the_same_is_said_by_weight() {
+    let mut app = staged(WIDE);
+    let coloured = text(&drawn(&app, WIDE));
+    app.set_theme(Theme::new(Depth::None));
+    let plain = drawn(&app, WIDE);
+    assert_eq!(text(&plain), coloured);
+
+    let terminal = super::layout::areas(plain.area).terminal.unwrap();
+    for y in 0..WIDE.1 {
+        for x in 0..WIDE.0 {
+            let cell = &plain[(x, y)];
+            if !terminal.contains(Position::new(x, y)) {
+                assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset), "{x},{y}");
+            }
+        }
+    }
+    assert!(plain[(1, 0)].modifier.contains(Modifier::REVERSED));
+}
+
+#[test]
+fn what_is_clicked_is_what_is_drawn_there() {
+    // Every row, file, event and tile, found by its text and then clicked.
+    let find = |buffer: &Buffer, needle: &str, from: Position| {
+        let shown = text(buffer);
+        shown.lines().enumerate().find_map(|(y, line)| {
+            let at = line.char_indices().enumerate();
+            let mut hits = at.filter(|(_, (byte, _))| line[*byte..].starts_with(needle));
+            let x = hits.find(|(x, _)| *x >= usize::from(from.x))?.0;
+            (y >= usize::from(from.y)).then_some((x + 1, y + 1))
+        })
+    };
+    let click = |app: &mut App, needle: &str, from: Position| {
+        let (x, y) = find(&drawn(app, WIDE), needle, from).expect(needle);
+        keys(app, format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m").as_bytes());
+    };
+    let selected = |app: &App| app.fleet().selected_row().unwrap().label.to_string();
+
+    let mut app = staged(WIDE);
+    click(&mut app, "harbour", Position::new(0, 1));
+    assert_eq!(selected(&app), "harbour");
+    click(&mut app, "wants to use Bash", Position::new(0, 38));
+    assert_eq!(selected(&app), "reef", "by its line in the timeline");
+
+    click(&mut app, "src/old.rs", Position::new(180, 1));
+    assert!(matches!(app.mode(), Mode::Files(f) if f.selected == 1));
+    keys(&mut app, b"\x1b[<65;1;5M\x1b[<64;1;5M");
+    click(&mut app, "notes/", Position::new(0, 1));
+    assert!(matches!(app.mode(), Mode::Files(f) if f.selected == 2));
+
+    let mut app = staged(WIDE);
+    click(&mut app, "May I run", Position::new(38, 1));
+    assert!(matches!(app.mode(), Mode::Focus(_)));
+
+    let mut app = staged(WIDE);
+    keys(&mut app, b"w");
+    click(&mut app, "building", Position::new(0, 1));
+    assert_eq!(selected(&app), "harbour");
+    assert!(!app.zoomed());
+    click(&mut app, "building", Position::new(0, 1));
+    assert!(app.zoomed(), "a second click goes in");
+    keys(&mut app, b"\x1d");
+    assert!(app.in_wall() && !app.zoomed(), "and out leads back");
+}
+
+/// The sessions in the README's pictures: nobody's real ones.
+fn showcase(size: (u16, u16)) -> App {
+    let mut app = App::alone(size, Some(Server::users()));
+    app.stopped_at = Some(noon());
+    let sessions = [
+        ("claude", "tide-tables"),
+        ("codex", "harbour-api"),
+        ("agy", "lighthouse"),
+        ("claude", "kelp-forest"),
+        ("codex", "moorings"),
+        ("agy", "chart-room"),
+    ];
+    let found = sessions.iter().zip(1..).map(|((agent, name), i)| {
+        let mut found = session(agent, name, Place::Pane(format!("%{i}")));
+        found.cwd = Some(PathBuf::from("/work").join(name));
+        found
+    });
+    app.fleet_mut().set_discovered(found.collect());
+    for (_, name) in &sessions[..4] {
+        let mut busy = activity(Phase::Working);
+        busy.edited.clear();
+        busy.edited
+            .insert("/work/tide-tables/src/predict.rs".into());
+        app.fleet_mut().set_activity(name.to_string(), busy);
+    }
+    app.fleet_mut().apply_hook(&HookEvent::Permission {
+        session_id: "tide-tables".into(),
+        tool_name: "Bash".into(),
+        summary: Some("cargo test --workspace".into()),
+    });
+    for (name, does) in [
+        ("harbour-api", "pnpm test --filter berths"),
+        ("kelp-forest", "rg -n 'fn grow' src"),
+    ] {
+        app.fleet_mut().apply_hook(&HookEvent::PreToolUse {
+            session_id: name.into(),
+            tool_name: "Bash".into(),
+            summary: Some(does.into()),
+        });
+    }
+    app.fleet_mut()
+        .set_asking([("lighthouse".into(), "Run this command?".into())].into());
+    app.tick();
+
+    const ASKS: &str = "\x1b[1m> Spring tides are an hour out in March. Fix it.\x1b[0m\n\n\
+        \x1b[36m*\x1b[0m The offset is applied twice when the clocks change. I moved it into\n  \
+        \x1b[36mpredict()\x1b[0m and added a test for the changeover weekend.\n\n\
+        \x1b[2m  src/predict.rs\x1b[0m\n  \
+        \x1b[31m- let t = station.offset(day) + clock.offset(day);\x1b[0m\n  \
+        \x1b[32m+ let t = station.offset(day);\x1b[0m\n\n\
+        \x1b[1mRun the tests?\x1b[0m\n  \x1b[2mcargo test --workspace\x1b[0m\n\n\
+        \x1b[36m> 1. Yes\n\x1b[0m  2. Yes, and don't ask again for cargo test\n  3. No\n";
+    let screens = [
+        ASKS,
+        "\x1b[1m> Berths can be booked twice\x1b[0m\n\nAdded a unique index on (berth, tide).\n\n\
+         \x1b[2m$ pnpm test --filter berths\x1b[0m\n \x1b[32mok\x1b[0m books a free berth\n \
+         \x1b[32mok\x1b[0m refuses a taken one\n \x1b[33m..\x1b[0m frees it at low water\n",
+        "\x1b[1m> Dim the lamp by day\x1b[0m\n\nThe schedule needs a new dependency.\n\n\
+         Run this command?\n\x1b[35m> 1. Yes, run command\x1b[0m\n  2. No, cancel\n",
+        "\x1b[1m> Why does growth stall at 20 m?\x1b[0m\n\nLooking for where light is attenuated.\n\n\
+         \x1b[2m$ rg -n 'fn grow' src\x1b[0m\nsrc/frond.rs:\x1b[32m88\x1b[0m: fn grow(&mut self)\n",
+        "\x1b[1m> Document the mooring plan\x1b[0m\n\nWrote docs/moorings.md, with a diagram of\n\
+         the inner basin.\n\n>\n",
+        "\x1b[1m> Import the 2026 charts\x1b[0m\n\nAll 214 charts imported. Three had no scale\n\
+         and are listed in import.log.\n\n>\n",
+    ];
+    for (screen, i) in screens.iter().zip(1..) {
+        let rows = screen.lines().count() as u16 + 1;
+        let grid = SharedGrid::with_scrollback(Geometry::new(110, rows), 0);
+        grid.sink_bytes(screen.replace('\n', "\r\n").as_bytes());
+        app.on_lens(LensEvent::Shown {
+            target: Target {
+                server: Server::users(),
+                pane: format!("%{i}"),
+                back: 0,
+            },
+            grid,
+            oldest: false,
+        });
+    }
+    let file = |path: &str, status, lines| FileChange {
+        path: path.into(),
+        status,
+        lines: Some(lines),
+    };
+    app.on_repo(RepoEvent::Changes(Changes {
+        cwd: "/work/tide-tables".into(),
+        root: Some("/work/tide-tables".into()),
+        branch: "fix-march".into(),
+        files: vec![
+            file("src/predict.rs", 'M', (14, 9)),
+            file("src/clock.rs", 'M', (2, 6)),
+            file("tests/changeover.rs", 'A', (31, 0)),
+        ],
+    }));
+    for (minutes, kind, label, agent, text) in [
+        (
+            31,
+            Kind::Finished,
+            "chart-room",
+            "agy",
+            "All 214 charts imported.",
+        ),
+        (
+            18,
+            Kind::Finished,
+            "moorings",
+            "codex",
+            "Wrote docs/moorings.md.",
+        ),
+        (
+            7,
+            Kind::Risky,
+            "harbour-api",
+            "codex",
+            "sql-drop: drop index berth_tide",
+        ),
+        (2, Kind::Asked, "lighthouse", "agy", "Run this command?"),
+        (
+            0,
+            Kind::Asked,
+            "tide-tables",
+            "claude",
+            "wants to use Bash: cargo test --workspace",
+        ),
+    ] {
+        app.timeline_mut().add(Entry {
+            at: noon() - Duration::from_secs(minutes * 60),
+            kind,
+            key: None,
+            label: label.into(),
+            agent: agent.into(),
+            text: text.into(),
+        });
+    }
+    app
+}
+
+/// A screen as a picture. Every run of text is held to its own columns, so that
+/// it lines up whatever font it is shown in.
+fn svg(buffer: &Buffer) -> String {
+    use std::fmt::Write;
+    use unicode_width::UnicodeWidthStr;
+
+    const GROUND: &str = "#0b0f14";
+    const INK: &str = "#c9d4df";
+    let colour = |c: Color, other: &'static str| match c {
+        Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+        Color::Indexed(i) => {
+            const ANSI: [&str; 8] = [
+                "#5c6773", "#f06a6f", "#86d17a", "#ffcf6b", "#6cb6ff", "#c39bff", "#5fd7d0", INK,
+            ];
+            ANSI[usize::from(i % 8)].into()
+        }
+        _ => other.into(),
+    };
+    let (w, h) = (buffer.area.width, buffer.area.height);
+    let (mut grounds, mut runs) = (String::new(), String::new());
+    for y in 0..h {
+        let mut x = 0;
+        while x < w {
+            let first = &buffer[(x, y)];
+            let style = (first.fg, first.bg, first.modifier);
+            let (start, mut run) = (x, String::new());
+            while x < w {
+                let cell = &buffer[(x, y)];
+                // Words a gap apart are placed by themselves: spaces shrink.
+                let gap = run.ends_with("  ") && cell.symbol() != " ";
+                if (cell.fg, cell.bg, cell.modifier) != style || gap {
+                    break;
+                }
+                run.push_str(cell.symbol());
+                x += cell.symbol().width().max(1) as u16;
+            }
+            let (left, wide) = (start * 8, (x - start) * 8);
+            let (mut ink, mut ground) = (colour(style.0, INK), colour(style.1, GROUND));
+            if style.2.contains(Modifier::REVERSED) {
+                std::mem::swap(&mut ink, &mut ground);
+            }
+            if ground != GROUND {
+                let top = y * 17;
+                writeln!(
+                    grounds,
+                    r#"<path fill="{ground}" d="M{left} {top}h{wide}v17h-{wide}z"/>"#
+                )
+                .unwrap();
+            }
+            // Spaces at either end would be stretched along with the text.
+            let text = run.trim_end();
+            let lead = text.width() - text.trim_start().width();
+            let text = text.trim_start();
+            if text.is_empty() {
+                continue;
+            }
+            let bold = style.2.contains(Modifier::BOLD);
+            let dim = style.2.contains(Modifier::DIM);
+            writeln!(
+                runs,
+                r#"<text x="{}" y="{}" textLength="{}" fill="{ink}"{}{}>{}</text>"#,
+                usize::from(left) + lead * 8,
+                y * 17 + 13,
+                text.width() * 8,
+                if bold { r#" font-weight="700""# } else { "" },
+                if dim { r#" opacity=".6""# } else { "" },
+                text.replace('&', "&amp;").replace('<', "&lt;"),
+            )
+            .unwrap();
+        }
+    }
+    let (w, h) = (w * 8, h * 17);
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" font-family="ui-monospace,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="13.3" shape-rendering="crispEdges" xml:space="preserve">
+<rect width="{w}" height="{h}" fill="{GROUND}"/>
+{grounds}{runs}</svg>
+"#
+    )
+}
+
+#[test]
+fn the_pictures_in_the_readme_are_up_to_date() {
+    const SIZE: (u16, u16) = (184, 42);
+    for (name, typed) in [("cockpit", &b""[..]), ("wall", b"w")] {
+        let mut app = showcase(SIZE);
+        keys(&mut app, typed);
+        let picture = svg(&drawn(&app, SIZE));
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs")
+            .join(format!("{name}.svg"));
+        if std::env::var_os("ARMADA_BLESS").is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &picture).unwrap();
+        }
+        let known = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(picture == known, "docs/{name}.svg is out of date");
+    }
+}

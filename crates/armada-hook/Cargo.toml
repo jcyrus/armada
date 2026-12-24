@@ -1,6 +1,6 @@
 [package]
 name = "armada-hook"
-description = "The Claude Code hook shim Armada installs into supervised sessions."
+description = "The hook shim Armada installs into coding agents."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

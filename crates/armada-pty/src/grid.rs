@@ -61,6 +61,10 @@ impl Grid {
         self.parser.process(bytes);
     }
 
+    pub fn screen(&self) -> &vt100::Screen {
+        self.parser.screen()
+    }
+
     /// Total bytes fed to the parser since the vessel started.
     pub fn bytes_processed(&self) -> u64 {
         self.bytes_processed

@@ -1,0 +1,48 @@
+ ARMADA    5 agents   ● 1 needs you   1 working     ················▄····▁█▆  40.0k tokens written in 24h   12:00
+╭ FLEET ─────────────────────────╮╭ ● reef · claude ─────────────────────────────────────────────────────────────╮
+│ NEEDS YOU 1                    ││red plain blue ground                                                         │
+│▌● reef                  claude ││May I run this?                                                               │
+│▌  wants to use Bash: car… tmux ││>                                                                             │
+│                         ╭ DETAILS ───────────────────────────────────────────────────╮                         │
+│ WORKING 1               │ reef  claude                                               │                         │
+│ ⠋ harbour               │ /work/reef                                                 │                         │
+│   Bash: pnpm build      │                                                            │                         │
+│                         │ wants to use Bash: cargo test --workspace --all-features   │                         │
+│ IDLE 3                  │ -- --nocapture                                             │                         │
+│ ○ lagoon                │                                                            │                         │
+│   no recent status      │ model    model-x                                           │                         │
+│ ○ a-name-that-is-far-t… │ context  ━━━━━━━━━━━───────────── 45%                      │                         │
+│   no recent status   els│ tokens   540.0k read  46.0k written                        │                         │
+│ ○ 潮汐                  │ 24 hours ················▄····▁█▆                          │                         │
+│   no recent status      │                                                            │                         │
+│                         │ tools    Bash          ━━━━━━━━━━━━━━ 40                   │                         │
+│                         │          Edit          ━━━━━ 12                            │                         │
+│                         │          get_pr        ━━ 3                                │                         │
+│                         │ mcp      github 3                                          │                         │
+│                         │                                                            │                         │
+│                         │                                                            │                         │
+│                         │                                                            │                         │
+│                         │                                                            │                         │
+│                         │                                                            │                         │
+│                         │                                                            │                         │
+│                         │                                                            │                         │
+│                         │                                                            │                         │
+│                         │                                                            │                         │
+│                         │                                                            │                         │
+│                         ╰────────────────────────────────────────────────────────────╯                         │
+│                         ╭ CHANGED FILES ──────────────────────────────────── cockpit ╮                         │
+│                         │ M ◆ src/ui/mod.rs                                   +42 -7 │                         │
+│                         │ D   src/old.rs                                      +0 -90 │                         │
+│                         │ ?   notes/                                                 │                         │
+│                         ╰────────────────────────────────────────────────────────────╯                         │
+│                                ││                                                                              │
+│                                ││                                                                              │
+╰────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+╭ TIMELINE ──────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ 12:00  now ● reef                   claude  wants to use Bash: cargo test                                      │
+│ 11:57   3m ⚠ harbour                codex   force-push: git push --force                                       │
+│ 11:48  12m ✓ lagoon                 agy     All 12 tests pass.                                                 │
+│ 10:59   1h + harbour                codex   started                                                            │
+│                                                                                                                │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ Esc close

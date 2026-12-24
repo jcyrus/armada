@@ -1,6 +1,47 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
-use super::transcript::TranscriptEvent;
+/// One thing worth knowing that happened in a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TranscriptEvent {
+    /// The agent invoked a tool.
+    ToolUse { name: String, kind: ToolKind },
+    /// The agent changed this file with one of its own tools.
+    Edited(PathBuf),
+    /// When the usage that follows was spent.
+    At(SystemTime),
+    /// Token accounting for one reply, reported once.
+    Usage(Usage),
+    /// Further tokens on a reply already counted: not a new turn.
+    UsageMore(Usage),
+    /// The model that is answering.
+    Model(String),
+    /// How much of the model's context is in use, out of how much.
+    Context { used: u64, window: Option<u64> },
+    /// How much of the account's allowance is spent.
+    Limits(Vec<Limit>),
+    /// Whose turn it is.
+    Phase(Phase),
+}
+
+/// Whose turn it is, going by what the agent has written down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Working,
+    /// It finished answering.
+    Idle,
+    /// It was stopped. Worth telling apart because no hook reports it, so a
+    /// question asked just before would otherwise appear to stand for ever.
+    Interrupted,
+}
+
+/// Usage of the account an agent runs on, over a rolling window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limit {
+    pub window: Duration,
+    pub used_percent: u8,
+}
 
 /// What kind of thing a tool call was.
 ///
@@ -40,10 +81,10 @@ impl ToolKind {
             };
         }
 
-        if name == "Skill" {
-            if let Some(skill) = input.get("skill").and_then(|s| s.as_str()) {
-                return Self::Skill(skill.to_string());
-            }
+        if name == "Skill"
+            && let Some(skill) = input.get("skill").and_then(|s| s.as_str())
+        {
+            return Self::Skill(skill.to_string());
         }
 
         Self::Builtin
@@ -71,6 +112,20 @@ impl Usage {
     pub fn total(&self) -> u64 {
         self.total_input() + self.output_tokens
     }
+
+    /// What this has over an earlier reading of the same reply.
+    pub(crate) fn beyond(&self, before: &Self) -> Self {
+        Self {
+            input_tokens: self.input_tokens.saturating_sub(before.input_tokens),
+            output_tokens: self.output_tokens.saturating_sub(before.output_tokens),
+            cache_read_input_tokens: self
+                .cache_read_input_tokens
+                .saturating_sub(before.cache_read_input_tokens),
+            cache_creation_input_tokens: self
+                .cache_creation_input_tokens
+                .saturating_sub(before.cache_creation_input_tokens),
+        }
+    }
 }
 
 impl std::ops::AddAssign for Usage {
@@ -82,8 +137,16 @@ impl std::ops::AddAssign for Usage {
     }
 }
 
+/// How much of the recent past is kept hour by hour.
+pub const HOURS: usize = 24;
+
+fn hour_of(at: SystemTime) -> u64 {
+    at.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / 3600)
+}
+
 /// Running totals for one agent session — what the ACTIVITY panel renders.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Activity {
     /// Every tool call by name, including MCP tools under their full name.
     pub tools: BTreeMap<String, u64>,
@@ -92,10 +155,28 @@ pub struct Activity {
     /// MCP calls by server, so you can see which servers an agent leans on.
     pub mcp_servers: BTreeMap<String, u64>,
     pub usage: Usage,
+    /// Files it changed with its own tools. What a command it ran changed is
+    /// not recorded anywhere.
+    pub edited: BTreeSet<PathBuf>,
+    /// The latest of those.
+    pub last_edited: Option<PathBuf>,
+    /// Tokens written, by hour since 1970, over the last day it was active.
+    pub hourly: BTreeMap<u64, u64>,
+    /// The hour that usage is being counted under.
+    hour: Option<u64>,
     /// Assistant turns seen, i.e. how many times the model has replied.
     pub turns: u64,
     /// The most recent tool call, for the "what is it doing right now" line.
     pub last_tool: Option<String>,
+    pub model: Option<String>,
+    /// Tokens in the model's context, and how many fit if the agent says.
+    pub context: Option<(u64, Option<u64>)>,
+    pub limits: Vec<Limit>,
+    pub phase: Option<Phase>,
+    /// How many times it has been interrupted.
+    pub interruptions: u64,
+    /// When the last of this happened.
+    pub changed: Option<SystemTime>,
 }
 
 impl Activity {
@@ -114,41 +195,66 @@ impl Activity {
                     ToolKind::Builtin => {}
                 }
             }
+            TranscriptEvent::Edited(file) => {
+                self.edited.insert(file.clone());
+                self.last_edited = Some(file.clone());
+            }
+            TranscriptEvent::At(at) => {
+                self.hour = Some(hour_of(*at));
+            }
             TranscriptEvent::Usage(u) => {
-                self.usage += *u;
+                self.spend(*u);
                 self.turns += 1;
+            }
+            TranscriptEvent::UsageMore(u) => self.spend(*u),
+            TranscriptEvent::Model(model) => self.model = Some(model.clone()),
+            TranscriptEvent::Context { used, window } => {
+                let known = self.context.and_then(|(_, window)| window);
+                self.context = Some((*used, window.or(known)));
+            }
+            TranscriptEvent::Limits(limits) => self.limits = limits.clone(),
+            TranscriptEvent::Phase(phase) => {
+                self.phase = Some(*phase);
+                self.interruptions += u64::from(*phase == Phase::Interrupted);
             }
         }
     }
 
-    /// Record a tool call reported by a hook rather than a transcript.
-    ///
-    /// Hooks are the only reliable source for interactive sessions: a Claude
-    /// Code session started on a PTY writes no transcript to
-    /// `~/.claude/projects` at all — verified, including after a clean exit and
-    /// a long wait. Transcripts appear for `-p` runs and harness-managed
-    /// sessions, so the reader still earns its place, but it cannot be what the
-    /// activity panel depends on.
-    ///
-    /// `skill` carries the skill name for the built-in `Skill` tool, which is
-    /// the one classification that cannot be made from the name alone.
-    pub fn record_tool(&mut self, name: &str, skill: Option<&str>) {
-        *self.tools.entry(name.to_string()).or_default() += 1;
-        self.last_tool = Some(name.to_string());
-
-        if let Some(rest) = name.strip_prefix("mcp__") {
-            let server = rest.split_once("__").map_or(rest, |(s, _)| s);
-            *self.mcp_servers.entry(server.to_string()).or_default() += 1;
-        } else if name == "Skill"
-            && let Some(skill) = skill.map(str::trim).filter(|s| !s.is_empty())
-        {
-            *self.skills.entry(skill.to_string()).or_default() += 1;
+    fn spend(&mut self, usage: Usage) {
+        self.usage += usage;
+        let Some(hour) = self.hour else { return };
+        *self.hourly.entry(hour).or_default() += usage.output_tokens;
+        while let Some(first) = self.hourly.first_entry() {
+            if first.key() + HOURS as u64 > hour {
+                break;
+            }
+            first.remove();
         }
+    }
+
+    /// Tokens written in each of the last [`HOURS`] hours, the current one last.
+    pub fn last_day(&self, now: SystemTime) -> [u64; HOURS] {
+        let now = hour_of(now);
+        std::array::from_fn(|i| {
+            let hour = (now + 1 + i as u64).checked_sub(HOURS as u64);
+            hour.and_then(|h| self.hourly.get(&h)).copied().unwrap_or(0)
+        })
     }
 
     pub fn apply_all(&mut self, events: &[TranscriptEvent]) {
         for event in events {
             self.apply(event);
+        }
+    }
+
+    /// What it seems to be doing, for agents that do not say.
+    pub fn progress(&self) -> Option<String> {
+        match self.phase? {
+            Phase::Working => Some("working".into()),
+            Phase::Idle | Phase::Interrupted => {
+                let idle = self.changed.and_then(|at| at.elapsed().ok())?;
+                Some(format!("idle {}", crate::short_duration(idle)))
+            }
         }
     }
 
@@ -277,27 +383,25 @@ mod tests {
     }
 
     #[test]
-    fn hook_reported_tools_are_classified_like_transcript_ones() {
+    fn a_day_of_tokens_is_kept_by_the_hour() {
+        let at = |hour: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(hour * 3600 + 5);
         let mut a = Activity::default();
-        a.record_tool("Bash", None);
-        a.record_tool("Bash", None);
-        a.record_tool("mcp__claude-in-chrome__navigate", None);
-        a.record_tool("Skill", Some("dataviz"));
-
-        assert_eq!(a.total_tool_calls(), 4);
-        assert_eq!(a.tools.get("Bash"), Some(&2));
-        assert_eq!(a.mcp_servers.get("claude-in-chrome"), Some(&1));
-        assert_eq!(a.skills.get("dataviz"), Some(&1));
-        assert_eq!(a.last_tool.as_deref(), Some("Skill"));
-    }
-
-    #[test]
-    fn a_hook_skill_call_without_a_name_is_still_counted_as_a_tool() {
-        let mut a = Activity::default();
-        a.record_tool("Skill", None);
-        a.record_tool("Skill", Some("  "));
-        assert_eq!(a.tools.get("Skill"), Some(&2));
-        assert!(a.skills.is_empty(), "no skill name to attribute it to");
+        let mut spend = |hour, output_tokens| {
+            a.apply(&TranscriptEvent::At(at(hour)));
+            a.apply(&TranscriptEvent::Usage(Usage {
+                output_tokens,
+                ..Default::default()
+            }));
+        };
+        spend(100, 1);
+        spend(101, 2);
+        spend(101, 3);
+        spend(124, 4);
+        assert_eq!(a.usage.output_tokens, 10, "totals cover everything");
+        assert_eq!(a.hourly.len(), 2, "hour 100 is more than a day old");
+        let day = a.last_day(at(124));
+        assert_eq!((day[0], day[23], day.iter().sum::<u64>()), (5, 4, 9));
+        assert_eq!(a.last_day(at(500)), [0; HOURS]);
     }
 
     #[test]

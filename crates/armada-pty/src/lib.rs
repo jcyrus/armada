@@ -49,3 +49,6 @@ pub use sink::{NullSink, OutputSink};
 pub use vessel::{Vessel, VesselSpec};
 
 pub use armada_core::{ExitReason, FrameKind, Geometry, TermFrame, VesselId};
+
+/// The terminal emulator, for reading cells through [`SharedGrid::read`].
+pub use vt100;

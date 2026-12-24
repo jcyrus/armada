@@ -7,3 +7,7 @@
 *.ans
 
 .DS_Store
+
+# Editor swap files.
+.*.sw?
+.sw?

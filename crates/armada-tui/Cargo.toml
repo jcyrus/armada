@@ -16,6 +16,7 @@ path = "src/main.rs"
 armada-adapter = { path = "../armada-adapter" }
 armada-core = { workspace = true }
 armada-pty = { path = "../armada-pty" }
+armada-tmux = { path = "../armada-tmux" }
 crossterm = "0.29.0"
 ratatui = "0.30"
 serde = { workspace = true }
@@ -23,3 +24,4 @@ serde_json = { workspace = true }
 # Parsing only: Armada reads rules.toml and writes the defaults verbatim from
 # an embedded copy, so the serialiser is dead weight.
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+unicode-width = "0.2"
