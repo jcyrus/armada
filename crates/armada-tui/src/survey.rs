@@ -158,6 +158,7 @@ fn is_silent(activity: &Activity) -> bool {
 fn screen(place: &Place, own: Option<&Server>) -> Option<String> {
     match place {
         Place::Hosted(name) => own?.text(&format!("={name}:")),
+        Place::Shell => own?.text(&format!("={}:", crate::shell::NAME)),
         Place::Pane(pane) => Server::users().text(pane),
         Place::Elsewhere => None,
     }

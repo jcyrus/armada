@@ -5,32 +5,32 @@
  ▌  wants to use Bash: car… tmux  │>                                                                             │
                                   │                                                                              │
   WORKING 1                       │                                                                              │
-  ◐ harbour                codex  │                                                                              │
-    Bash: pnp╭ HELP ────────────────────────────────────────────────────────────────────────────────╮            │
-             │ n      start a session                     ^]     while typing: back to the fleet    │            │
-  IDLE 3     │ N      start another in its directory      ⇧PgUp  while typing: scroll back          │            │
-  ○ lagoon   │ ⏎      type into the selected session      ^\     while typing: next that needs you  │            │
-    no recent│ z      zoom it to the whole screen         click  select, or type into a terminal    │            │
-  ○ a-name-th│ g      go to the next that needs you       drag   copy text from a terminal          │            │
-    no recent│ w      watch every terminal at once                                                  │            │
-  ○ 潮汐     │ f      changed files and their diffs       ●      asks for something, or finished    │            │
-    no recent│ t      timeline of every agent             ⠋      working, as it reports             │            │
-             │ i      details of the selected session     ⠋      working, as far as can be told     │            │
-             │ /      filter the fleet                    ○      idle                               │            │
-             │ ^P     find a session or command           ◆      file the agent edited itself       │            │
-             │ j ↓    select the next session                                                       │            │
-             │ k ↑    select the previous session         Armada only watches. Agents ask for       │            │
-             │ PgUp   scroll back                         permission themselves, and you answer     │            │
-             │ PgDn   scroll forward                      them in their own terminal.               │            │
+  ◐ harbour  ╭ HELP ────────────────────────────────────────────────────────────────────────────────╮            │
+    Bash: pnp│ n      start a session                     ^]     while typing: back to the fleet    │            │
+             │ N      start another in its directory      ⇧PgUp  while typing: scroll back          │            │
+  IDLE 3     │ ⏎      type into the selected session      ^\     while typing: next that needs you  │            │
+  ○ lagoon   │ z      zoom it to the whole screen         click  select, or type into a terminal    │            │
+    no recent│ s      type into your shell                drag   copy text from a terminal          │            │
+  ○ a-name-th│ S      put the shell away                                                            │            │
+    no recent│ Z      your shell on the whole screen      ●      asks for something, or finished    │            │
+  ○ 潮汐     │ g      go to the next that needs you       ◐      working, as it reports             │            │
+    no recent│ w      watch every terminal at once        ◐      working, as far as can be told     │            │
+             │ f      changed files and their diffs       ○      idle                               │            │
+             │ t      timeline of every agent             ◆      file the agent edited itself       │            │
+             │ i      details of the selected session                                               │            │
+             │ /      filter the fleet                    Armada only watches. Agents ask for       │            │
+             │ ^P     find a session or command           permission themselves, and you answer     │            │
+             │ j ↓    select the next session             them in their own terminal.               │            │
+             │ k ↑    select the previous session                                                   │            │
+             │ PgUp   scroll back                         Risky commands are logged in              │            │
+             │ PgDn   scroll forward                      no file, as it cannot be opened           │            │
              │ x      stop the selected session                                                     │            │
-             │ d      dismiss a finished session          Risky commands are logged in              │            │
-             │ m      mouse on or off in Armada           no file, as it cannot be opened           │            │
+             │ d      dismiss a finished session                                                    │            │
+             │ m      mouse on or off in Armada                                                     │            │
              │ ?      help                                                                          │            │
              │ q      quit, leaving agents running                                                  │            │
              │ Q      stop every agent and quit                                                     │            │
              ╰──────────────────────────────────────────────────────────────────────────────────────╯            │
-                                  │                                                                              │
-                                  │                                                                              │
                                   │                                                                              │
                                   │                                                                              │
                                   │                                                                              │

@@ -16,6 +16,8 @@ use armada_tmux::Server;
 pub enum Place {
     /// In a session of this name on Armada's own server.
     Hosted(String),
+    /// In the operator's shell, below the fleet.
+    Shell,
     /// In a pane of the user's tmux.
     Pane(String),
     /// Somewhere only its own terminal can reach.
@@ -57,6 +59,11 @@ impl Locator {
         for session in self.own.iter().flat_map(Server::hosted) {
             by_tty.insert(session.tty, Place::Hosted(session.name));
         }
+        let shell = self
+            .own
+            .as_ref()
+            .and_then(|own| own.tty(crate::shell::NAME));
+        by_tty.extend(shell.map(|tty| (tty, Place::Shell)));
         for pid in new {
             let place = ttys.get(&pid).and_then(|tty| by_tty.get(tty));
             self.places.insert(pid, place.cloned().unwrap_or_default());

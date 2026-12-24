@@ -24,6 +24,7 @@ use crate::hooks::HookEvent;
 use crate::input::KeyDecoder;
 use crate::locate::Place;
 use crate::repo::{Changes, FileChange, RepoEvent};
+use crate::shell::Shell;
 use crate::spawn::SpawnPrompt;
 use crate::timeline::{Entry, Kind};
 use crate::worktree::Spent;
@@ -288,6 +289,66 @@ fn every_other_screen() {
     matches("dismiss", &app, USUAL);
 }
 
+/// Give it a shell, with something in it.
+fn with_shell(mut app: App) -> App {
+    let grid = SharedGrid::with_scrollback(Geometry::new(80, 6), 0);
+    grid.sink_bytes(b"~/reef % git status --short\r\n M src/ui/mod.rs\r\n~/reef % ");
+    app.set_shell(Shell::staged(grid));
+    app
+}
+
+#[test]
+fn the_shell_takes_the_timelines_place_and_gives_it_back() {
+    let mut app = with_shell(staged(USUAL));
+    keys(&mut app, b"s");
+    assert!(matches!(app.mode(), Mode::Shell) && !app.zoomed());
+    matches("shell", &app, USUAL);
+    // What is typed is the shell's, whatever it means to the cockpit.
+    keys(&mut app, b"q");
+    assert!(matches!(app.mode(), Mode::Shell));
+
+    keys(&mut app, b"\x1d");
+    let shown = text(&drawn(&app, USUAL));
+    assert!(matches!(app.mode(), Mode::Fleet) && shown.contains("git status"));
+    keys(&mut app, b"S");
+    let shown = text(&drawn(&app, USUAL));
+    assert!(shown.contains("TIMELINE") && !shown.contains("SHELL"));
+
+    // The whole screen, from which the way back leads to the timeline.
+    keys(&mut app, b"Z");
+    assert!(app.zoomed());
+    matches("shell-zoomed", &app, USUAL);
+    keys(&mut app, b"\x1d");
+    assert!(!app.zoomed() && text(&drawn(&app, USUAL)).contains("TIMELINE"));
+
+    // From the shell, on to whoever needs you.
+    keys(&mut app, b"js\x1c");
+    assert_eq!(app.fleet().selected_row().unwrap().label, "reef");
+    assert!(matches!(app.mode(), Mode::Focus(_)));
+
+    // Where there is no strip, there is only the whole screen.
+    let mut app = with_shell(staged(SMALL));
+    keys(&mut app, b"s");
+    assert!(app.zoomed());
+    drawn(&app, SMALL);
+}
+
+#[test]
+fn the_mouse_works_in_the_shell_too() {
+    let mut app = with_shell(staged(USUAL));
+    // "status" is on the first row of the strip, which starts on row 41.
+    keys(&mut app, b"\x1b[<0;15;42M\x1b[<32;20;42M\x1b[<0;20;42m");
+    assert_eq!(app.marked().unwrap().text(), "status");
+    assert!(matches!(app.mode(), Mode::Fleet), "that was no click");
+    keys(&mut app, b"\x1b[<0;16;42M\x1b[<0;16;42m");
+    assert!(matches!(app.mode(), Mode::Shell));
+    // A click on the agent moves the keyboard there, and back again.
+    keys(&mut app, b"\x1b[<0;60;20M\x1b[<0;60;20m");
+    assert!(matches!(app.mode(), Mode::Focus(_)));
+    keys(&mut app, b"\x1b[<0;16;43M\x1b[<0;16;43m");
+    assert!(matches!(app.mode(), Mode::Shell));
+}
+
 #[test]
 fn nothing_breaks_however_small_the_screen() {
     for cols in [0, 1, 2, 7, 30, 90, 180] {
@@ -305,8 +366,10 @@ fn nothing_breaks_however_small_the_screen() {
                 b"\r",
                 b"z",
                 b"x",
+                b"s",
+                b"Z",
             ] {
-                let mut app = staged((cols, rows));
+                let mut app = with_shell(staged((cols, rows)));
                 keys(&mut app, typed);
                 drawn(&app, (cols, rows));
                 super::hit(

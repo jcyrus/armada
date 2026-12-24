@@ -45,4 +45,4 @@
      1h + harbour                      codex   started
 
 
- ⏎ type   z zoom   n new   g needs you   ? help   q quit   w wall   f files   t timeline   / filter   ^P find
+ ⏎ type   z zoom   n new   g needs you   ? help   q quit   w wall   f files   s shell   t timeline   / filter   ^P find

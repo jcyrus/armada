@@ -498,6 +498,7 @@ impl Fleet {
                     agent: session.agent,
                     place: match session.place {
                         Place::Pane(_) => "tmux",
+                        Place::Shell => "shell",
                         _ => "elsewhere",
                     },
                     note: match session.asks() {
@@ -838,6 +839,7 @@ impl Fleet {
                     cwd,
                     argv: &argv,
                     geometry: self.geometry,
+                    stays: true,
                 })?;
                 let (client, grid) = self.open(server.client(&name, self.geometry))?;
                 (client, grid, Some(name))

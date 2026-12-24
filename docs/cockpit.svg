@@ -217,10 +217,12 @@
 <text x="488" y="710" textLength="32" fill="#6b849e">wall</text>
 <text x="544" y="710" textLength="8" fill="#3fd0c4">f</text>
 <text x="560" y="710" textLength="40" fill="#6b849e">files</text>
-<text x="624" y="710" textLength="8" fill="#3fd0c4">t</text>
-<text x="640" y="710" textLength="64" fill="#6b849e">timeline</text>
-<text x="728" y="710" textLength="8" fill="#3fd0c4">/</text>
-<text x="744" y="710" textLength="48" fill="#6b849e">filter</text>
-<text x="816" y="710" textLength="16" fill="#3fd0c4">^P</text>
-<text x="840" y="710" textLength="32" fill="#6b849e">find</text>
+<text x="624" y="710" textLength="8" fill="#3fd0c4">s</text>
+<text x="640" y="710" textLength="40" fill="#6b849e">shell</text>
+<text x="704" y="710" textLength="8" fill="#3fd0c4">t</text>
+<text x="720" y="710" textLength="64" fill="#6b849e">timeline</text>
+<text x="808" y="710" textLength="8" fill="#3fd0c4">/</text>
+<text x="824" y="710" textLength="48" fill="#6b849e">filter</text>
+<text x="896" y="710" textLength="16" fill="#3fd0c4">^P</text>
+<text x="920" y="710" textLength="32" fill="#6b849e">find</text>
 </svg>

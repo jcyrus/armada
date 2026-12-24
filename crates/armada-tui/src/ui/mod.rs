@@ -19,6 +19,7 @@ pub mod wall;
 mod tests;
 
 use armada_adapter::short_duration;
+use armada_pty::SharedGrid;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::Style;
@@ -27,7 +28,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 
 use crate::app::{App, Mode};
 use crate::fleet::{Row, Selection, Standing};
-use crate::marked::Stage;
+use crate::marked::{Source, Stage};
 use crate::palette::Command;
 use layout::{Areas, areas, inside};
 pub use overlay::spawn_hit;
@@ -42,6 +43,8 @@ pub enum Hit {
     Session(Selection),
     /// The selected session's own screen.
     Terminal,
+    /// The operator's shell.
+    Shell,
     /// A line of the timeline, counted from the latest.
     Event(usize),
     /// A changed file, by its place in the list.
@@ -83,6 +86,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if let Some(strip) = at.timeline {
         match app.mode() {
             Mode::Timeline(_) => draw_hint(frame, strip, app),
+            _ if app.shell_in_strip() => draw_shell(frame, strip, app),
             _ => timeline::draw(frame, strip, app, None),
         }
     }
@@ -110,13 +114,17 @@ pub fn files_page(screen: Rect) -> usize {
 /// What is at this place on a screen this size.
 pub fn hit(app: &App, screen: Rect, place: Position) -> Option<Hit> {
     if app.zoomed() {
-        return Some(Hit::Terminal);
+        return Some(match app.mode() {
+            Mode::Shell => Hit::Shell,
+            _ => Hit::Terminal,
+        });
     }
     let at = areas(screen);
     let on_strip = at.timeline.is_some_and(|strip| strip.contains(place));
     match app.mode() {
         Mode::Files(files) => files::hit(at.body, app, files, place),
         Mode::Timeline(selected) => timeline::hit(at.body, app, Some(*selected), place),
+        _ if on_strip && app.shell_in_strip() => Some(Hit::Shell),
         _ if on_strip => timeline::hit(at.timeline?, app, None, place),
         _ if app.in_wall() => wall::hit(at.body, app, place).map(Hit::Session),
         _ if at.terminal.is_some_and(|t| t.contains(place)) => Some(Hit::Terminal),
@@ -127,10 +135,16 @@ pub fn hit(app: &App, screen: Rect, place: Position) -> Option<Hit> {
     }
 }
 
-/// Where the selected session's own screen is drawn, if it is.
-pub fn screen_area(app: &App, screen: Rect) -> Option<Rect> {
+/// Where the shell's screen, or the selected session's, is drawn, if it is.
+pub fn screen_area(app: &App, screen: Rect, source: &Source) -> Option<Rect> {
+    let shell = *source == Source::Shell;
     if app.zoomed() {
-        return Some(below_bar(screen));
+        let shown = shell == matches!(app.mode(), Mode::Shell);
+        return shown.then(|| below_bar(screen));
+    }
+    if shell {
+        let strip = layout::shell_strip(screen).filter(|_| app.shell_in_strip());
+        return strip.map(layout::strip_inside);
     }
     match app.mode() {
         Mode::Files(_) | Mode::Timeline(_) => None,
@@ -308,6 +322,13 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("drag", "copy"),
             ("everything else", "goes to the agent"),
         ],
+        Mode::Shell => &[
+            ("^]", "back to the fleet"),
+            ("^\\", "next that needs you"),
+            ("⇧PgUp ⇧PgDn", "scroll"),
+            ("drag", "copy"),
+            ("everything else", "goes to your shell"),
+        ],
         Mode::Filter => &[("type", "to filter"), ("⏎", "keep"), ("Esc", "clear")],
         Mode::Palette(_) => &[("↑↓", "choose"), ("⏎", "go"), ("Esc", "cancel")],
         Mode::Files(_) => &[
@@ -341,6 +362,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
                 (key(Command::Quit), "quit"),
                 (key(Command::Wall), "wall"),
                 (key(Command::Files), "files"),
+                (key(Command::Shell), "shell"),
                 (key(Command::Timeline), "timeline"),
                 (key(Command::Filter), "filter"),
                 (key(Command::Palette), "find"),
@@ -377,7 +399,12 @@ fn draw_hint(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(text.unwrap_or("Nothing has happened yet."))
             .style(theme.text())
             .wrap(Wrap { trim: true }),
-        layout::strip_inside(area),
+        // In line with the heading.
+        Rect {
+            x: area.x + 2.min(area.width),
+            width: area.width.saturating_sub(3),
+            ..layout::strip_inside(area)
+        },
     );
     frame.render_widget(block, area);
 }
@@ -417,24 +444,57 @@ fn draw_selected(frame: &mut Frame, area: Rect, app: &App) {
         None => heading(theme, "TERMINAL", false),
     };
     let mut block = pane(theme, name, typing);
-    if app.back() > 0 {
-        let back = format!(" {} lines back ", app.back());
-        block = block.title(Line::styled(back, theme.strong()).right_aligned());
-    } else if typing {
-        block = block.title(Line::styled(" typing ", theme.badge()).right_aligned());
+    if let Some(state) = typing_state(theme, app.back(), typing) {
+        block = block.title(state.right_aligned());
     }
     frame.render_widget(block, area);
     draw_screen(frame, inside(area), app, row.as_ref(), typing);
 }
 
-/// One session and one line saying how to get back.
+/// How far back a screen is, or that it has the keyboard.
+fn typing_state(theme: &Theme, back: usize, typing: bool) -> Option<Line<'static>> {
+    if back > 0 {
+        let back = format!(" {back} lines back ");
+        return Some(Line::styled(back, theme.strong()));
+    }
+    typing.then(|| Line::styled(" typing ", theme.badge()))
+}
+
+/// The operator's shell, in the timeline's place.
+fn draw_shell(frame: &mut Frame, area: Rect, app: &App) {
+    let theme = app.theme();
+    let Some((grid, back)) = app.shell_screen() else {
+        return;
+    };
+    let typing = matches!(app.mode(), Mode::Shell);
+    let mut block = ruled(theme, heading(theme, "SHELL", typing), typing);
+    if let Some(state) = typing_state(theme, back, typing) {
+        block = block.title(state.right_aligned());
+    }
+    frame.render_widget(block, area);
+    let inner = layout::strip_inside(area);
+    draw_grid(
+        frame,
+        inner,
+        app,
+        &Source::Shell,
+        &grid,
+        typing && back == 0,
+    );
+}
+
+/// One session, or the shell, and one line saying how to get back.
 fn draw_zoomed(frame: &mut Frame, app: &App) {
     let theme = app.theme();
     let area = frame.area();
     let bar = Rect { height: 1, ..area };
-    let row = app.fleet().selected_row();
+    let shell = matches!(app.mode(), Mode::Shell);
+    let row = app.fleet().selected_row().filter(|_| !shell);
 
     let mut left = vec![Span::styled(" ARMADA ", theme.badge())];
+    if shell {
+        left.push(Span::styled("  shell", theme.strong()));
+    }
     if let Some(row) = &row {
         left.extend(title(app, row, area.width.into()).spans);
         if row.standing == Standing::Working {
@@ -448,12 +508,18 @@ fn draw_zoomed(frame: &mut Frame, app: &App) {
     // One of them may be the session on screen, which can speak for itself.
     let here = usize::from(row.as_ref().map(|r| r.standing) == Some(Standing::NeedsYou));
     let others = app.fleet().count(Standing::NeedsYou) - here;
-    if app.back() > 0 {
-        let back = format!("  {} lines back", app.back());
+    let screen = app.shell_screen().filter(|_| shell);
+    let lines_back = screen.as_ref().map_or(app.back(), |(_, back)| *back);
+    if lines_back > 0 {
+        let back = format!("  {lines_back} lines back");
         right.push(vec![Span::styled(back, theme.strong())]);
     }
     if others > 0 {
-        let text = format!("  ● {others} more need you");
+        let text = match (shell, others) {
+            (true, 1) => "  ● 1 needs you".into(),
+            (true, n) => format!("  ● {n} need you"),
+            (false, n) => format!("  ● {n} more need you"),
+        };
         right.push(vec![
             Span::styled(text, theme.alert()),
             Span::styled("  ^\\", theme.accent()),
@@ -466,7 +532,13 @@ fn draw_zoomed(frame: &mut Frame, app: &App) {
     ]);
     frame.render_widget(spread(left, right, area.width), bar);
 
-    draw_screen(frame, below_bar(area), app, row.as_ref(), true);
+    match screen {
+        Some((grid, back)) => {
+            let area = below_bar(area);
+            draw_grid(frame, area, app, &Source::Shell, &grid, back == 0);
+        }
+        None => draw_screen(frame, below_bar(area), app, row.as_ref(), true),
+    }
 }
 
 /// A session's own screen, or why there is none to show.
@@ -481,38 +553,14 @@ fn draw_screen(frame: &mut Frame, area: Rect, app: &App, row: Option<&Row>, typi
         Some(row) if app.pane_lost(&row.key) => "This pane has closed.",
         Some(row) => {
             if let Some(grid) = app.screen(&row.key) {
-                // An agent's screen is drawn on the terminal's own background,
-                // which is what it chose its colours for.
-                frame.render_widget(Clear, area);
-                frame.render_widget(Block::new().style(Style::reset()), area);
-                let marked = app
-                    .marked()
-                    .filter(|m| m.key == row.key && m.stage != Stage::Pressed);
-                let buf = frame.buffer_mut();
-                let cursor = match marked {
-                    Some(m) if m.stage == Stage::Dragging => {
-                        terminal::draw(&m.screen, area, buf);
-                        terminal::mark(&m.screen, area, buf, m.span());
-                        None
-                    }
-                    marked => grid.read(|screen| {
-                        let cursor = terminal::draw(screen, area, buf);
-                        if let Some(m) = marked.filter(|m| m.holds(screen)) {
-                            terminal::mark(screen, area, buf, m.span());
-                        }
-                        cursor
-                    }),
-                };
-                if typing
-                    && app.back() == 0
-                    && let Some(cursor) = cursor
-                {
-                    frame.set_cursor_position(cursor);
-                }
-                return;
+                let source = Source::Session(row.key.clone());
+                let live = typing && app.back() == 0;
+                return draw_grid(frame, area, app, &source, &grid, live);
             }
             if row.place == "tmux" {
                 "Opening its pane…"
+            } else if row.place == "shell" {
+                "This one runs in your shell. Press Enter to go there."
             } else {
                 "This session is not running in tmux, so only its own terminal can show it. \
                  Start agents from Armada with n, or inside tmux, to see and use them here."
@@ -530,6 +578,42 @@ fn draw_screen(frame: &mut Frame, area: Rect, app: &App, row: Option<&Row>, typi
             ..area
         },
     );
+}
+
+/// A terminal's screen with what is marked on it, and its cursor if `live`.
+fn draw_grid(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    source: &Source,
+    grid: &SharedGrid,
+    live: bool,
+) {
+    // Drawn on the terminal's own background, which is what the program in it
+    // chose its colours for.
+    frame.render_widget(Clear, area);
+    frame.render_widget(Block::new().style(Style::reset()), area);
+    let marked = app
+        .marked()
+        .filter(|m| m.source == *source && m.stage != Stage::Pressed);
+    let buf = frame.buffer_mut();
+    let cursor = match marked {
+        Some(m) if m.stage == Stage::Dragging => {
+            terminal::draw(&m.screen, area, buf);
+            terminal::mark(&m.screen, area, buf, m.span());
+            None
+        }
+        marked => grid.read(|screen| {
+            let cursor = terminal::draw(screen, area, buf);
+            if let Some(m) = marked.filter(|m| m.holds(screen)) {
+                terminal::mark(screen, area, buf, m.span());
+            }
+            cursor
+        }),
+    };
+    if let Some(cursor) = cursor.filter(|_| live) {
+        frame.set_cursor_position(cursor);
+    }
 }
 
 /// How long ago, for something that has a time.

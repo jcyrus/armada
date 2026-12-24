@@ -53,10 +53,14 @@ fn confirm(frame: &mut Frame, area: Rect, app: &App, what: &Confirm) {
             fleet.row(key).map_or("this session", |row| row.label)
         ),
         Confirm::End(ending) => format!("Stop {} ({})?", ending.label, ending.agent),
-        Confirm::StopAll => format!("Stop all {} running and quit?", fleet.running()),
+        Confirm::StopAll { shell } => match (fleet.running(), shell) {
+            (0, _) => "Stop the shell and quit?".into(),
+            (n, true) => format!("Stop all {n} running, and the shell, and quit?"),
+            (n, false) => format!("Stop all {n} running and quit?"),
+        },
         Confirm::Quit => format!(
             "Quit? {} running without tmux will stop.",
-            fleet.bound_to_cockpit()
+            app.bound_to_cockpit()
         ),
     };
     // Somebody may be looking at that one in a window of its own.
@@ -187,9 +191,14 @@ fn find(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
 
 fn help(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
+    let wide = area.width >= 90;
+    // There the shell always has the whole screen, and there is less room.
+    let needless =
+        |c: &Command| matches!(c, Command::HideShell | Command::ZoomShell | Command::Help);
     let mut lines: Vec<Line> = app
         .keys()
         .listed()
+        .filter(|(_, a)| wide || !needless(&a.command))
         .map(|(key, a)| {
             Line::from(vec![
                 Span::styled(fit(&key, 7), theme.accent()),
@@ -212,10 +221,10 @@ fn help(frame: &mut Frame, area: Rect, app: &App) {
         about("drag", theme.accent(), "copy text from a terminal"),
         Line::default(),
         about("●", theme.alert(), "asks for something, or finished"),
-        about("⠋", theme.accent(), "working, as it reports"),
-        about("⠋", theme.faint(), "working, as far as can be told"),
+        about("◐", theme.text(), "working, as it reports"),
+        about("◐", theme.faint(), "working, as far as can be told"),
         about("○", theme.faint(), "idle"),
-        about("◆", theme.accent(), "file the agent edited itself"),
+        about("◆", theme.strong(), "file the agent edited itself"),
         Line::default(),
         Line::styled("Armada only watches. Agents ask for", theme.faint()),
         Line::styled("permission themselves, and you answer", theme.faint()),
@@ -228,7 +237,6 @@ fn help(frame: &mut Frame, area: Rect, app: &App) {
         ),
     ];
 
-    let wide = area.width >= 90;
     let (width, height) = if wide {
         (88, lines.len().max(more.len()) as u16 + 2)
     } else {

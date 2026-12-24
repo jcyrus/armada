@@ -34,6 +34,7 @@ impl Fixture {
                 cwd: Path::new("/"),
                 argv: &argv,
                 geometry: Geometry::new(60, 10),
+                stays: true,
             })
             .expect("start a session");
     }
@@ -54,6 +55,38 @@ impl Drop for Fixture {
             .output();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+#[test]
+fn a_session_without_a_command_is_not_listed_and_goes_when_it_ends() {
+    let f = Fixture::new("unlisted");
+    f.start("agent", &["cat"]);
+    let argv = ["sh", "-c", "read line"].map(String::from);
+    f.server
+        .start(&NewSession {
+            name: "shell",
+            label: "shell",
+            command: "",
+            agent_session: None,
+            cwd: Path::new("/"),
+            argv: &argv,
+            geometry: Geometry::new(60, 6),
+            stays: false,
+        })
+        .unwrap();
+    let names: Vec<String> = f.server.hosted().into_iter().map(|h| h.name).collect();
+    assert_eq!(names, ["agent"]);
+    assert!(f.server.tty("shell").is_some_and(|t| t.starts_with("/dev/")));
+    assert_eq!(f.server.tty("shel"), None, "only by its whole name");
+
+    let mut client = Vessel::spawn_with_grid(f.server.client("shell", Geometry::new(60, 6)))
+        .unwrap()
+        .0;
+    eventually("a client", || {
+        let _ = client.write_input(b"\r");
+        f.server.tty("shell").is_none()
+    });
+    assert!(client.wait(Duration::from_secs(5)).is_some());
 }
 
 fn eventually(what: &str, mut check: impl FnMut() -> bool) {

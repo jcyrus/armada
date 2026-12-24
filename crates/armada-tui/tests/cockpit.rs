@@ -50,8 +50,26 @@ impl Sandbox {
     }
 
     fn cockpit_with(&self, tmux: &str) -> Cockpit {
+        self.cockpit_of(tmux, ROWS)
+    }
+
+    /// One with room for the timeline, and so for the shell.
+    fn tall_cockpit(&self) -> Cockpit {
+        self.cockpit_of(&self.tmux, 40)
+    }
+
+    fn own_tmux(&self, args: &[&str]) -> String {
+        let out = Command::new("tmux")
+            .args(["-L", &self.tmux])
+            .args(args)
+            .output()
+            .expect("run tmux");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn cockpit_of(&self, tmux: &str, rows: u16) -> Cockpit {
         let spec = VesselSpec::new(env!("CARGO_BIN_EXE_armada"))
-            .geometry(Geometry::new(COLS, ROWS))
+            .geometry(Geometry::new(COLS, rows))
             .cwd(self.dir.join("Projects/demo"))
             .env("HOME", self.dir.to_string_lossy())
             .env("SHELL", "/bin/sh")
@@ -233,6 +251,102 @@ fn agents_survive_the_cockpit_being_killed() {
     c.keys(b"d");
     c.expect_gone("killed");
     c.quits(b"q");
+}
+
+#[test]
+fn the_shell_is_typed_into_put_away_and_outlives_the_cockpit() {
+    let sandbox = Sandbox::new();
+    let mut c = sandbox.tall_cockpit();
+    c.expect("TIMELINE");
+    c.keys(b"s");
+    c.expect("goes to your shell");
+    c.expect("SHELL");
+    c.expect_gone("TIMELINE");
+    // `q` is the shell's, `tmux` is not Armada's, and it has the strip's size.
+    c.keys(b"echo q-$((40+2)) \"[$TMUX]\"; stty size\r");
+    c.expect("q-42 []");
+    c.expect(&format!("6 {}", COLS - 2));
+    assert!(
+        c.grid.contents().contains("No agents yet"),
+        "it is no agent"
+    );
+
+    c.keys(STEP_OUT);
+    c.expect("? help");
+    c.expect("q-42 []");
+    c.keys(b"S");
+    c.expect("TIMELINE");
+    c.expect_gone("q-42");
+    c.keys(b"Z");
+    c.expect("q-42 []");
+    c.expect_gone("FLEET");
+    c.keys(b"clear; stty size\r");
+    c.expect(&format!("39 {COLS}"));
+    c.keys(STEP_OUT);
+    c.expect("TIMELINE");
+    c.quits(b"q");
+
+    let mut c = sandbox.tall_cockpit();
+    c.keys(b"s");
+    c.expect(&format!("39 {COLS}"));
+    // What has scrolled away can be read again.
+    c.keys(b"clear; seq 100 140\r");
+    c.expect("140");
+    c.expect_gone("112");
+    for _ in 0..8 {
+        c.keys(b"\x1b[5;2~");
+    }
+    c.expect("112");
+    c.expect("24 lines back");
+    c.keys(b"exit\r");
+    c.expect("the shell has ended");
+    c.expect("TIMELINE");
+    assert_eq!(sandbox.own_tmux(&["list-sessions"]), "");
+    c.quits(b"q");
+}
+
+#[test]
+fn an_agent_in_the_shell_is_listed_and_leads_there() {
+    let sandbox = Sandbox::new();
+    let mut c = sandbox.tall_cockpit();
+    c.keys(b"s");
+    c.expect("goes to your shell");
+    let pid = sandbox.own_tmux(&["list-panes", "-a", "-F", "#{pane_pid}"]);
+    let registry = sandbox.dir.join(".claude/sessions");
+    std::fs::create_dir_all(&registry).unwrap();
+    std::fs::write(
+        registry.join("1.json"),
+        format!(r#"{{"pid":{pid},"sessionId":"abc","cwd":"/x/inside","kind":"interactive"}}"#),
+    )
+    .unwrap();
+    c.expect("This one runs in your shell");
+    c.keys(STEP_OUT);
+    c.keys(b"S");
+    c.expect("TIMELINE");
+    c.keys(b"\r");
+    c.expect("goes to your shell");
+}
+
+#[test]
+fn stopping_everything_stops_the_shell_even_from_another_cockpit() {
+    let sandbox = Sandbox::new();
+    let mut c = sandbox.tall_cockpit();
+    c.keys(b"s");
+    c.expect("goes to your shell");
+    c.keys(STEP_OUT);
+    c.expect("? help");
+    c.quits(b"q");
+    assert!(
+        sandbox
+            .own_tmux(&["list-sessions"])
+            .contains("armada-shell")
+    );
+
+    let mut c = sandbox.tall_cockpit();
+    c.keys(b"Q");
+    c.expect("Stop the shell and quit?");
+    c.quits(b"y");
+    assert_eq!(sandbox.own_tmux(&["list-sessions"]), "");
 }
 
 #[test]

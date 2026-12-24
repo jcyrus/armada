@@ -1,0 +1,48 @@
+ ARMADA    ● 1 needs you   1 working   5 agents             ················▄····▁█▆  40.0k tokens written in 24h
+─ FLEET ──────────────────────────╭ ● reef · claude ─────────────────────────────────────────────────────────────╮
+  NEEDS YOU 1                     │red plain blue ground                                                         │
+ ▌● reef                  claude  │May I run this?                                                               │
+ ▌  wants to use Bash: car… tmux  │>                                                                             │
+                                  │                                                                              │
+  WORKING 1                       │                                                                              │
+  ◐ harbour                codex  │                                                                              │
+    Bash: pnpm build        tmux  │                                                                              │
+                                  │                                                                              │
+  IDLE 3                          │                                                                              │
+  ○ lagoon                   agy  │                                                                              │
+    no recent status        tmux  │                                                                              │
+  ○ a-name-that-is-far-t… claude  │                                                                              │
+    no recent status   elsewhere  │                                                                              │
+  ○ 潮汐                   codex  │                                                                              │
+    no recent status        tmux  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+  + new session n                 ╰──────────────────────────────────────────────────────────────────────────────╯
+─ SHELL ────────────────────────────────────────────────────────────────────────────────────────────────── typing
+ ~/reef % git status --short
+  M src/ui/mod.rs
+ ~/reef %
+
+
+
+ ^] back to the fleet   ^\ next that needs you   ⇧PgUp ⇧PgDn scroll   drag copy

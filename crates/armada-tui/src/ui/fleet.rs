@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
-use super::layout::{inside, scrolled_to};
+use super::layout::{inside, padded, scrolled_to};
 use super::text::{clip, fit};
 use super::{Hit, heading, mark, ruled, summary};
 use crate::app::{App, Mode};
@@ -92,7 +92,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     let fleet = app.fleet();
     let filtering = matches!(app.mode(), Mode::Filter);
-    let mut name = heading(theme, "FLEET", !matches!(app.mode(), Mode::Focus(_)));
+    let lit = !app.is_typing();
+    let mut name = heading(theme, "FLEET", lit);
     if filtering || !fleet.filter().is_empty() {
         name.push_span(Span::styled(format!("/{}", fleet.filter()), theme.strong()));
         name.push_span(Span::styled(
@@ -100,7 +101,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             theme.accent(),
         ));
     }
-    let block = ruled(theme, name, !matches!(app.mode(), Mode::Focus(_)));
+    let block = ruled(theme, name, lit);
     if let Some(at) = new_at(area, app) {
         let key = app.keys().hint(&Command::New);
         let new = Line::from(vec![
@@ -129,7 +130,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             vec![Line::styled("Nothing matches.", theme.faint())]
         };
         let message = Paragraph::new(message).wrap(Wrap { trim: true });
-        return frame.render_widget(message, inner);
+        return frame.render_widget(message, padded(area));
     }
 
     let height = usize::from(inner.height);
