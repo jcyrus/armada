@@ -13,11 +13,33 @@ start sessions of its own, and it finds the ones you started elsewhere.
   the ones Armada started, with a count of how many need you.
 - **Live terminals:** see a session in full colour and type into it without leaving Armada, both
   for sessions it started and for ones already in your tmux.
+- **The whole picture:** full screen shows the fleet, the selected terminal, its details and changed
+  files, and a timeline of what every agent did. `w` shows every terminal at once.
+- **Changed files:** what is modified in the session's repository, with diffs. Files the agent
+  edited itself are marked `◆`; Git is only ever read, without taking its lock.
 - **Activity:** tools, skills, MCP servers, model and token use, read from each agent's own
   transcripts, and how much of your Codex allowance is spent.
 - **Risk log:** commands such as a force-push or `rm -rf` are highlighted and recorded.
 - **Sessions outlive it.** Agents started from Armada keep running when it quits or crashes, and
   are there when you open it again.
+
+## Finding your way around
+
+| Key | |
+|---|---|
+| `Enter`, `z` | type into the selected session, or do so on the whole screen; `Ctrl-]` steps back out |
+| `g` | go to the next session that needs you |
+| `w` `f` `t` `i` | every terminal, changed files, timeline, details |
+| `/`, `Ctrl-P` | filter the fleet, or find any session or command |
+| `n` `x` | start a session, stop one |
+| `?` | all the keys |
+
+The mouse works too: click to select, click a terminal to type into it, and use the wheel to scroll.
+Press `m` to hand the mouse back to your terminal when you want to select text.
+
+The layout follows the size of the window: below 90 columns one pane at a time, from 90 the fleet
+beside a terminal, from 180 the details as well, and from 36 rows the timeline underneath. Colours
+fall back to 256 where there is no truecolor, and `NO_COLOR` is respected.
 
 ## How it uses tmux
 
@@ -46,11 +68,13 @@ cockpit does not hold up an agent.
 |---|---|---|---|---|
 | Claude Code | yes | yes | with hooks | yes |
 | Codex | yes | yes | with hooks | yes, with usage limits |
-| Antigravity (`agy`) | yes | yes | no | yes |
+| Antigravity (`agy`) | yes | yes | guessed from its screen | yes |
 | Anything else you start from Armada | – | guessed from its output | no | no |
 
 - **agy** offers no safe way to watch for permission requests: a hook that merely observes counts as
   permission. Armada leaves that hook alone, so agy's commands are not in the risk log either.
+  Instead, when an agent that should be working falls silent, Armada looks at its screen for a list
+  of choices, and says that it *seems* to ask. This needs tmux. It also covers Codex without hooks.
 - **Codex** does not record which terminal a session is in. If you open several in one folder and
   they cannot be told apart, they are listed without activity.
 - When you answer a Codex request in its own terminal, Armada goes on saying it needs you until the

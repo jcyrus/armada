@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use armada_adapter::activity::{Activity, Phase};
+use armada_adapter::activity::{Activity, HOURS, Phase};
 use armada_adapter::claude_code::mint_session_id;
 use armada_adapter::{Found, short_duration};
 use armada_core::{ExitReason, Geometry, VesselId};
@@ -24,6 +24,30 @@ const STARTUP_GRACE: Duration = Duration::from_millis(1500);
 /// ended.
 const SETTLED: Duration = Duration::from_secs(4);
 
+/// How long after the cursor last moved before rows may be filed afresh.
+const HANDS_OFF: Duration = Duration::from_secs(4);
+
+/// How long output may pause before a session known only by its output counts as
+/// idle. Shorter pauses are ordinary, and would move its row back and forth.
+const PAUSE: Duration = Duration::from_secs(5);
+
+/// How long a change of standing is pointed out for.
+const FRESH: Duration = Duration::from_millis(1500);
+
+/// How long after the first survey sessions are still being taken stock of,
+/// rather than seen to change.
+const STOCKTAKING: Duration = Duration::from_secs(3);
+
+/// What a session means to its operator, whichever agent it is and however that
+/// is known. The fleet is filed under these, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Standing {
+    NeedsYou,
+    Working,
+    Idle,
+    Ended,
+}
+
 /// What a vessel appears to be doing.
 ///
 /// Everything here except `Exited` is **inferred** from PTY quiescence, because
@@ -38,6 +62,10 @@ pub enum SessionState {
     Working,
     /// Alive but quiet for this long. Inferred.
     Quiet(Duration),
+    /// Has nothing to do, for this long, going by its transcript.
+    Idle(Option<Duration>),
+    /// Getting on with it, reported by a hook. Observed.
+    Busy,
     /// Running a tool, reported by a hook. Observed.
     Running {
         tool: String,
@@ -46,6 +74,8 @@ pub enum SessionState {
     /// Finished its turn and is waiting for you, with what it last said.
     /// Observed.
     Waiting { message: Option<String> },
+    /// Its screen seems to ask something. Inferred.
+    Asking(String),
     /// Asking for something. Observed.
     Attention { message: Option<String> },
     /// Observed.
@@ -61,23 +91,24 @@ impl SessionState {
     pub fn is_observed(&self) -> bool {
         matches!(
             self,
-            Self::Exited(_) | Self::Running { .. } | Self::Waiting { .. } | Self::Attention { .. }
+            Self::Exited(_)
+                | Self::Busy
+                | Self::Running { .. }
+                | Self::Waiting { .. }
+                | Self::Attention { .. }
         )
-    }
-
-    /// Whether this vessel is waiting on a human.
-    pub fn needs_you(&self) -> bool {
-        matches!(self, Self::Waiting { .. } | Self::Attention { .. })
     }
 
     pub fn label(&self) -> String {
         match self {
             Self::Starting => "starting".into(),
-            Self::Working => "working".into(),
+            Self::Working | Self::Busy => "working".into(),
+            Self::Idle(None) => "idle".into(),
+            Self::Idle(Some(d)) => format!("idle {}", short_duration(*d)),
             Self::Quiet(d) => format!("quiet {}", short_duration(*d)),
             Self::Running { tool, .. } => format!("running {tool}"),
             Self::Waiting { .. } => "WAITING".into(),
-            Self::Attention { .. } => "NEEDS YOU".into(),
+            Self::Attention { .. } | Self::Asking(_) => "NEEDS YOU".into(),
             Self::Exited(r) => match r {
                 ExitReason::Code(0) => "done".into(),
                 ExitReason::Code(c) => format!("exit {c}"),
@@ -115,13 +146,21 @@ pub struct Session {
     last_bytes: u64,
     last_output: Instant,
     exit: Option<ExitReason>,
+    /// Whose turn it is and for how long, going by its transcript.
+    phase: Option<(Phase, Option<Duration>)>,
+    /// What its screen seems to ask.
+    asking: Option<String>,
+    /// Whether the operator has seen that it finished.
+    seen: bool,
     /// The state last drawn, to notice when time alone has changed it.
-    drawn: Option<SessionState>,
+    drawn: Option<String>,
 }
 
 /// The last thing a hook reported about a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Observed {
+    /// Getting on with something, though not a tool that has a name.
+    Working,
     Running {
         tool: String,
         summary: Option<String>,
@@ -137,9 +176,19 @@ pub enum Observed {
 impl Observed {
     fn label(&self) -> String {
         match self {
+            Self::Working => "working".into(),
             Self::Running { tool, .. } => format!("running {tool}"),
             Self::Waiting { .. } => "WAITING".into(),
             Self::Attention { .. } => "NEEDS YOU".into(),
+        }
+    }
+
+    /// What it said, or what it is running.
+    fn note(&self) -> Option<&str> {
+        match self {
+            Self::Working => None,
+            Self::Running { summary, .. } => summary.as_deref(),
+            Self::Waiting { message } | Self::Attention { message } => message.as_deref(),
         }
     }
 
@@ -153,8 +202,19 @@ impl Session {
         if let Some(reason) = self.exit {
             return SessionState::Exited(reason);
         }
+        // No agent reports that it is stuck on a question it cannot report.
+        if let Some(question) = &self.asking
+            && !self.observed.as_ref().is_some_and(Observed::needs_you)
+        {
+            return SessionState::Asking(question.clone());
+        }
         // A hook is fact; prefer it over anything inferred from quiescence.
         match &self.observed {
+            Some(Observed::Working) => return SessionState::Busy,
+            // Nothing is being waited for once it has been seen.
+            Some(Observed::Waiting { .. }) if self.seen => {
+                return SessionState::Idle(self.phase.and_then(|(_, since)| since));
+            }
             Some(Observed::Running { tool, summary }) => {
                 return SessionState::Running {
                     tool: tool.clone(),
@@ -173,6 +233,11 @@ impl Session {
             }
             None => {}
         }
+        match self.phase {
+            Some((Phase::Working, _)) => return SessionState::Working,
+            Some((_, since)) => return SessionState::Idle(since),
+            None => {}
+        }
         let quiet_for = self.last_output.elapsed();
         if quiet_for < WORKING_WINDOW {
             return SessionState::Working;
@@ -185,6 +250,27 @@ impl Session {
 
     pub fn uptime(&self) -> Duration {
         self.spawned.elapsed()
+    }
+
+    fn standing(&self) -> Standing {
+        match self.state() {
+            SessionState::Exited(_) => Standing::Ended,
+            SessionState::Waiting { .. }
+            | SessionState::Attention { .. }
+            | SessionState::Asking(_) => Standing::NeedsYou,
+            SessionState::Starting
+            | SessionState::Working
+            | SessionState::Busy
+            | SessionState::Running { .. } => Standing::Working,
+            SessionState::Quiet(d) if d < PAUSE => Standing::Working,
+            SessionState::Quiet(_) | SessionState::Idle(_) => Standing::Idle,
+        }
+    }
+
+    /// The agent it runs, or whatever else was started.
+    fn agent(&self) -> &str {
+        let program = self.command.split_whitespace().next().unwrap_or("sh");
+        program.rsplit('/').next().unwrap_or(program)
     }
 }
 
@@ -230,6 +316,23 @@ pub struct Fleet {
     asked: HashMap<String, SystemTime>,
     /// What each session has done, by session id, from transcripts.
     activity: HashMap<String, Activity>,
+    /// What sessions seem to ask, by session id, going by their screens.
+    asking: HashMap<String, String>,
+    /// Finished sessions the operator has seen, by session id.
+    seen: HashSet<String>,
+    /// The order rows were last filed in, and what each was filed under.
+    filed: Vec<(Standing, Selection)>,
+    /// When the cursor last moved.
+    moved: Option<Instant>,
+    /// Only rows that contain this are listed.
+    filter: String,
+    /// What each row was when last looked at, and since when. Kept in step with
+    /// what exists, so that changes can be told from it.
+    known: Vec<Known>,
+    /// Changes not yet collected.
+    changes: Vec<Change>,
+    /// When the first survey of the machine came in.
+    surveyed: Option<Instant>,
     /// Called from a reader thread when any vessel produces output.
     on_output: Arc<dyn Fn() + Send + Sync>,
 }
@@ -252,6 +355,14 @@ impl Fleet {
             external_observed: HashMap::new(),
             asked: HashMap::new(),
             activity: HashMap::new(),
+            asking: HashMap::new(),
+            seen: HashSet::new(),
+            filed: Vec::new(),
+            moved: None,
+            filter: String::new(),
+            known: Vec::new(),
+            changes: Vec::new(),
+            surveyed: None,
             on_output: Arc::new(|| {}),
         }
     }
@@ -260,22 +371,269 @@ impl Fleet {
         self.order.is_empty() && self.external.is_empty()
     }
 
-    pub fn owned_is_empty(&self) -> bool {
-        self.order.is_empty()
+    /// Every session, in the order they were found.
+    fn all(&self) -> impl Iterator<Item = Selection> + '_ {
+        let owned = self.order.iter().cloned().map(Selection::Owned);
+        owned.chain(self.external.iter().map(|e| Selection::Discovered(e.key())))
     }
 
-    pub fn len(&self) -> usize {
-        self.order.len()
-    }
-
-    /// Identities of every row, in display order.
-    fn keys(&self) -> Vec<Selection> {
-        self.order
+    /// Every row and what it is filed under, in the order shown.
+    ///
+    /// That is how they were last filed. Rows new since join the end of their
+    /// own group, so nothing already on screen changes places.
+    fn listing(&self) -> Vec<(Standing, Selection)> {
+        let all: Vec<Selection> = self.all().collect();
+        let mut rows: Vec<(Standing, Selection)> = self
+            .filed
             .iter()
+            .filter(|(_, key)| all.contains(key))
             .cloned()
-            .map(Selection::Owned)
-            .chain(self.external.iter().map(|e| Selection::Discovered(e.key())))
+            .collect();
+        for key in all {
+            if !rows.iter().any(|(_, k)| *k == key) {
+                let standing = self.standing(&key);
+                let at = rows.partition_point(|(s, _)| *s <= standing);
+                rows.insert(at, (standing, key));
+            }
+        }
+        if !self.filter.is_empty() {
+            rows.retain(|(_, key)| self.matches_filter(key));
+        }
+        rows
+    }
+
+    /// Identities of every row listed, in display order.
+    fn keys(&self) -> Vec<Selection> {
+        self.listing().into_iter().map(|(_, key)| key).collect()
+    }
+
+    /// File every row under what it is now.
+    fn file(&mut self) {
+        let mut rows: Vec<(Standing, Selection)> =
+            self.all().map(|key| (self.standing(&key), key)).collect();
+        rows.sort_by_key(|(standing, _)| *standing);
+        self.filed = rows;
+    }
+
+    fn standing(&self, key: &Selection) -> Standing {
+        match key {
+            Selection::Owned(id) => self.get(id).map(Session::standing),
+            Selection::Discovered(key) => self.external(key).map(Discovered::standing),
+        }
+        .unwrap_or(Standing::Idle)
+    }
+
+    fn external(&self, key: &str) -> Option<&Discovered> {
+        self.external.iter().find(|e| e.key() == key)
+    }
+
+    fn session_id(&self, key: &Selection) -> Option<&str> {
+        match key {
+            Selection::Owned(id) => self.get(id)?.session_id.as_deref(),
+            Selection::Discovered(key) => self.external(key)?.session.as_deref(),
+        }
+    }
+
+    /// Every row listed, ready to show.
+    pub fn rows(&self) -> Vec<Row<'_>> {
+        self.listing()
+            .into_iter()
+            .filter_map(|(filed, key)| {
+                Some(Row {
+                    filed,
+                    ..self.row(&key)?
+                })
+            })
             .collect()
+    }
+
+    /// One session, ready to show.
+    pub fn row(&self, key: &Selection) -> Option<Row<'_>> {
+        let standing = self.standing(key);
+        let known = self.known.iter().find(|k| k.key == *key);
+        let row = match key {
+            Selection::Owned(id) => {
+                let session = self.get(id)?;
+                let state = session.state();
+                Row {
+                    key: key.clone(),
+                    filed: standing,
+                    standing,
+                    fresh: false,
+                    label: &session.label,
+                    agent: session.agent(),
+                    place: "armada",
+                    note: match &state {
+                        SessionState::Exited(_) => None,
+                        SessionState::Idle(_) => None,
+                        SessionState::Asking(_) => session.asking.as_deref(),
+                        _ => session.observed.as_ref().and_then(Observed::note),
+                    },
+                    observed: state.is_observed(),
+                    state: state.label(),
+                    cwd: Some(&session.cwd),
+                    activity: session
+                        .session_id
+                        .as_ref()
+                        .and_then(|s| self.activity.get(s)),
+                }
+            }
+            Selection::Discovered(key_) => {
+                let session = self.external(key_)?;
+                Row {
+                    key: key.clone(),
+                    filed: standing,
+                    standing,
+                    fresh: false,
+                    label: &session.label,
+                    agent: session.agent,
+                    place: match session.place {
+                        Place::Pane(_) => "tmux",
+                        _ => "elsewhere",
+                    },
+                    note: match session.asks() {
+                        Some(question) => Some(question),
+                        None => session.current_report().and_then(Observed::note),
+                    },
+                    observed: session.asks().is_none() && session.current_report().is_some(),
+                    state: session.detail(),
+                    cwd: session.cwd.as_deref(),
+                    activity: session.session.as_ref().and_then(|s| self.activity.get(s)),
+                }
+            }
+        };
+        Some(Row {
+            fresh: known.is_some_and(|k| k.changed.is_some_and(|at| at.elapsed() < FRESH)),
+            ..row
+        })
+    }
+
+    pub fn selected_row(&self) -> Option<Row<'_>> {
+        self.row(self.selection.as_ref()?)
+    }
+
+    /// How many sessions there are of each standing, whether listed or not.
+    pub fn count(&self, standing: Standing) -> usize {
+        self.all().filter(|k| self.standing(k) == standing).count()
+    }
+
+    pub fn total(&self) -> usize {
+        self.order.len() + self.external.len()
+    }
+
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// List only rows that contain `filter`, in their name, agent, state or
+    /// directory.
+    pub fn set_filter(&mut self, filter: String) {
+        self.filter = filter;
+        self.reconcile_selection();
+    }
+
+    fn matches_filter(&self, key: &Selection) -> bool {
+        let Some(row) = self.row(key) else {
+            return false;
+        };
+        let cwd = row.cwd.map(|c| c.to_string_lossy()).unwrap_or_default();
+        let text = format!("{} {} {} {cwd}", row.label, row.agent, row.state).to_lowercase();
+        self.filter
+            .to_lowercase()
+            .split_whitespace()
+            .all(|word| text.contains(word))
+    }
+
+    /// Tokens written on this machine in each of the last hours, by sessions
+    /// that are open.
+    pub fn tokens_by_hour(&self, now: SystemTime) -> [u64; HOURS] {
+        let mut sum = [0; HOURS];
+        for activity in self.activity.values() {
+            for (total, hour) in sum.iter_mut().zip(activity.last_day(now)) {
+                *total += hour;
+            }
+        }
+        sum
+    }
+
+    /// The operator is looking at the selected session. If it had finished, that
+    /// is now known, and it no longer needs anybody.
+    pub fn saw_selected(&mut self) {
+        let sid = self.selection.as_ref().and_then(|k| self.session_id(k));
+        if let Some(sid) = sid.map(str::to_string)
+            && matches!(self.observed(&sid), Some(Observed::Waiting { .. }))
+        {
+            self.seen.insert(sid);
+            self.apply_reports();
+        }
+    }
+
+    /// Changes of standing since this was last called.
+    pub fn take_changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// Compare every session with what it was before.
+    fn note_changes(&mut self) {
+        let settled = self.surveyed.is_some_and(|at| at.elapsed() > STOCKTAKING);
+        let mut known = Vec::new();
+        let mut changes = Vec::new();
+        for key in self.all() {
+            let Some(row) = self.row(&key) else { continue };
+            let before = self.known.iter().find(|k| k.key == key);
+            let from = before.map(|k| k.standing);
+            let to = row.standing;
+            let changed = if from == Some(to) || !settled {
+                before.and_then(|k| k.changed)
+            } else {
+                Some(Instant::now())
+            };
+            if settled && from != Some(to) {
+                let interrupted = row
+                    .activity
+                    .is_some_and(|a| a.phase == Some(Phase::Interrupted));
+                changes.push(Change {
+                    from,
+                    to: Some(to),
+                    label: row.label.to_string(),
+                    agent: row.agent.to_string(),
+                    asked: !matches!(self.observed_of(&key), Some(Observed::Waiting { .. })),
+                    interrupted,
+                    note: match to {
+                        Standing::Ended => Some(row.state.clone()),
+                        _ => row.note.map(str::to_string),
+                    },
+                    key: key.clone(),
+                });
+            }
+            known.push(Known {
+                standing: to,
+                changed,
+                label: row.label.to_string(),
+                agent: row.agent.to_string(),
+                key,
+            });
+        }
+        for gone in std::mem::replace(&mut self.known, known) {
+            let ended = gone.standing == Standing::Ended;
+            if settled && !ended && !self.known.iter().any(|k| k.key == gone.key) {
+                changes.push(Change {
+                    from: Some(gone.standing),
+                    to: None,
+                    key: gone.key,
+                    label: gone.label,
+                    agent: gone.agent,
+                    asked: false,
+                    interrupted: false,
+                    note: None,
+                });
+            }
+        }
+        self.changes.append(&mut changes);
+    }
+
+    fn observed_of(&self, key: &Selection) -> Option<&Observed> {
+        self.observed(self.session_id(key)?)
     }
 
     /// Where the cursor currently sits.
@@ -318,11 +676,23 @@ impl Fleet {
         if let Some(k) = keys.get(i) {
             self.selection = Some(k.clone());
             self.last_index = i;
+            self.moved = Some(Instant::now());
         }
     }
 
-    pub fn ids(&self) -> &[VesselId] {
-        &self.order
+    /// Select this session, if it is still there. Returns whether it is.
+    pub fn select(&mut self, key: &Selection) -> bool {
+        if !self.all().any(|k| k == *key) {
+            return false;
+        }
+        // Being sent to a row that is not listed must not lead nowhere.
+        if !self.filter.is_empty() && !self.matches_filter(key) {
+            self.filter.clear();
+        }
+        if let Some(i) = self.keys().iter().position(|k| k == key) {
+            self.select_index(i);
+        }
+        true
     }
 
     pub fn get(&self, id: &VesselId) -> Option<&Session> {
@@ -364,23 +734,37 @@ impl Fleet {
         }
     }
 
-    /// Total rows in the fleet list: owned vessels plus discovered sessions.
-    fn row_count(&self) -> usize {
-        self.order.len() + self.external.len()
-    }
-
     pub fn select_next(&mut self) {
-        let n = self.row_count();
+        let n = self.keys().len();
         if n > 0 {
             self.select_index((self.selected_index() + 1) % n);
         }
     }
 
     pub fn select_prev(&mut self) {
-        let n = self.row_count();
+        let n = self.keys().len();
         if n > 0 {
             self.select_index((self.selected_index() + n - 1) % n);
         }
+    }
+
+    /// Move this many rows, stopping at either end.
+    pub fn select_step(&mut self, by: isize) {
+        let last = self.keys().len().saturating_sub(1);
+        self.select_index(self.selected_index().saturating_add_signed(by).min(last));
+    }
+
+    /// Where a discovered session's terminal is.
+    pub fn place(&self, key: &Selection) -> Option<&Place> {
+        match key {
+            Selection::Owned(_) => None,
+            Selection::Discovered(key) => Some(&self.external(key)?.place),
+        }
+    }
+
+    /// The row a session id belongs to.
+    pub fn find(&self, sid: &str) -> Option<Selection> {
+        self.all().find(|key| self.session_id(key) == Some(sid))
     }
 
     /// Start a vessel in `cwd` running `command`.
@@ -469,10 +853,12 @@ impl Fleet {
             last_bytes: 0,
             last_output: Instant::now(),
             exit: None,
+            phase: None,
+            asking: None,
+            seen: false,
             drawn: None,
         });
-        self.selection = Some(Selection::Owned(id.clone()));
-        self.last_index = self.order.len() - 1;
+        self.select(&Selection::Owned(id.clone()));
         Ok(id)
     }
 
@@ -549,6 +935,9 @@ impl Fleet {
             last_bytes: 0,
             last_output: Instant::now(),
             exit: h.exit,
+            phase: None,
+            asking: None,
+            seen: false,
             drawn: None,
         });
     }
@@ -587,20 +976,19 @@ impl Fleet {
             .activity
             .get(&session_id)
             .map_or(0, |a| a.interruptions);
-        if activity.phase == Some(Phase::Interrupted) && activity.interruptions > before {
+        let interrupted =
+            activity.phase == Some(Phase::Interrupted) && activity.interruptions > before;
+        // A turn can also end without its hook, when an error ends it.
+        let was = self.activity.get(&session_id).and_then(|a| a.phase);
+        let finished = was == Some(Phase::Working) && activity.phase == Some(Phase::Idle);
+        let busy = matches!(
+            self.observed(&session_id),
+            Some(Observed::Working | Observed::Running { .. })
+        );
+        if interrupted || (finished && busy) {
             self.set_observed(&session_id, None);
         }
         self.activity.insert(session_id, activity);
-    }
-
-    /// What the selected session has done, owned or discovered. `None` when
-    /// there is no transcript to say.
-    pub fn selected_activity(&self) -> Option<&Activity> {
-        let id = match &self.selection {
-            Some(Selection::Owned(id)) => self.get(id)?.session_id.as_deref()?,
-            _ => self.selected_external()?.session.as_deref()?,
-        };
-        self.activity.get(id)
     }
 
     /// Point new vessels at the cockpit's hook endpoint.
@@ -623,6 +1011,7 @@ impl Fleet {
             if matches!(observed, Some(Observed::Attention { .. })) {
                 self.asked.insert(sid.to_string(), SystemTime::now());
             }
+            self.seen.remove(sid);
             self.set_observed(sid, observed);
         }
 
@@ -660,74 +1049,46 @@ impl Fleet {
         }
     }
 
+    /// Replace what sessions seem to be asking.
+    pub fn set_asking(&mut self, asking: HashMap<String, String>) {
+        self.asking = asking;
+    }
+
     /// The selected session was just typed into, so whatever it asked is being
     /// answered. No hook says so until the tool it asked about has finished,
     /// which can be a long time.
     pub fn answered(&mut self) {
-        let sid = match &self.selection {
-            Some(Selection::Owned(id)) => self.get(id).and_then(|s| s.session_id.clone()),
-            _ => self.selected_external().and_then(|e| e.session.clone()),
+        let sid = self.selection.as_ref().and_then(|k| self.session_id(k));
+        let Some(sid) = sid.map(str::to_string) else {
+            return;
         };
-        if let Some(sid) = sid
-            && matches!(self.observed(&sid), Some(Observed::Attention { .. }))
-        {
+        self.asking.remove(&sid);
+        if matches!(self.observed(&sid), Some(Observed::Attention { .. })) {
             self.set_observed(&sid, None);
         }
     }
 
-    /// How many things in the fleet are waiting on a human, owned or not.
-    ///
-    /// Discovered sessions count: a session waiting in another window is
-    /// exactly as much your problem as one Armada started.
-    pub fn needing_attention(&self) -> usize {
-        let owned = self
-            .order
-            .iter()
-            .filter(|id| {
-                self.sessions
-                    .get(*id)
-                    .is_some_and(|s| s.state().needs_you())
-            })
-            .count();
-        owned + self.external.iter().filter(|e| e.needs_you()).count()
-    }
-
-    /// Move the selection to the next vessel that wants something, wrapping.
-    ///
-    /// The list itself is deliberately never reordered: shuffling rows under
-    /// the cursor while someone is reading them is worse than making them jump.
+    /// Move the selection to the next session that wants something, wrapping.
     pub fn select_next_needing_attention(&mut self) -> bool {
-        let n = self.row_count();
-        if n == 0 {
+        if self.count(Standing::NeedsYou) == 0 {
             return false;
         }
-        for offset in 1..=n {
-            let i = (self.selected_index() + offset) % n;
-            let wants = match self.order.get(i) {
-                Some(id) => self.sessions.get(id).is_some_and(|s| s.state().needs_you()),
-                None => self
-                    .external
-                    .get(i - self.order.len())
-                    .is_some_and(|e| e.needs_you()),
-            };
-            if wants {
-                self.select_index(i);
-                return true;
-            }
+        let wants = |fleet: &Self| {
+            let keys = fleet.keys();
+            let from = fleet.selected_index() + 1;
+            (0..keys.len())
+                .map(|offset| (from + offset) % keys.len())
+                .find(|i| fleet.standing(&keys[*i]) == Standing::NeedsYou)
+        };
+        // One that is filtered out needs you just as much.
+        let found = wants(self).or_else(|| {
+            self.filter.clear();
+            wants(self)
+        });
+        if let Some(i) = found {
+            self.select_index(i);
         }
-        false
-    }
-
-    /// Everything in the fleet, owned first, then discovered.
-    pub fn items(&self) -> Vec<FleetItem<'_>> {
-        let mut items: Vec<FleetItem> = self
-            .order
-            .iter()
-            .filter_map(|id| self.sessions.get(id))
-            .map(FleetItem::Owned)
-            .collect();
-        items.extend(self.external.iter().map(FleetItem::External));
-        items
+        found.is_some()
     }
 
     /// Replace the discovered rows with what a survey just found.
@@ -772,6 +1133,8 @@ impl Fleet {
         };
         self.activity.retain(|sid, _| live(sid));
         self.asked.retain(|sid, _| live(sid));
+        self.seen.retain(live);
+        self.surveyed.get_or_insert_with(Instant::now);
 
         self.external = found;
         self.apply_reports();
@@ -787,7 +1150,20 @@ impl Fleet {
         for row in &mut self.external {
             let sid = row.session.as_ref();
             row.reported = sid.and_then(|s| self.external_observed.get(s)).cloned();
+            row.seen = sid.is_some_and(|s| self.seen.contains(s));
+            row.asking = sid.and_then(|s| self.asking.get(s)).cloned();
             row.progress = sid.and_then(|s| self.activity.get(s)?.progress());
+            row.phase = sid.and_then(|s| self.activity.get(s)?.phase);
+        }
+        for session in self.sessions.values_mut() {
+            let sid = session.session_id.as_ref();
+            session.seen = sid.is_some_and(|s| self.seen.contains(s));
+            session.asking = sid.and_then(|s| self.asking.get(s)).cloned();
+            session.phase = sid.and_then(|s| {
+                let activity = self.activity.get(s)?;
+                let since = activity.changed.and_then(|at| at.elapsed().ok());
+                Some((activity.phase?, since))
+            });
         }
     }
 
@@ -816,11 +1192,22 @@ impl Fleet {
                 session.exit = vessel.try_exit();
             }
 
-            let state = Some(session.state());
+            // As it reads, since a duration is never the same twice.
+            let state = Some(session.state().label());
             if state != session.drawn {
                 session.drawn = state;
                 changed = true;
             }
+        }
+
+        let before = self.changes.len();
+        self.note_changes();
+        changed |= self.changes.len() > before;
+
+        if self.moved.is_none_or(|at| at.elapsed() > HANDS_OFF) {
+            let filed = std::mem::take(&mut self.filed);
+            self.file();
+            changed |= filed != self.filed;
         }
         changed
     }
@@ -958,15 +1345,14 @@ fn observed_for(event: &HookEvent) -> Option<Observed> {
         HookEvent::Notification { message, .. } => Some(Observed::Attention {
             message: message.clone(),
         }),
-        // It is getting on with something, but what is not known: fall back to
-        // inference rather than claim to know.
-        HookEvent::PostToolUse { .. } | HookEvent::UserPrompt { .. } | HookEvent::Other { .. } => {
-            None
-        }
+        // It has the floor, between tools or before the first.
+        HookEvent::PostToolUse { .. } | HookEvent::UserPrompt { .. } => Some(Observed::Working),
+        // Something, but nothing that says what: fall back to inference.
+        HookEvent::Other { .. } => None,
     }
 }
 
-/// A row in the fleet list. for a working directory: its last component.
+/// What to call a session in this directory: the last component of its path.
 fn label_for(cwd: &Path) -> String {
     cwd.file_name()
         .and_then(|n| n.to_str())
@@ -974,13 +1360,53 @@ fn label_for(cwd: &Path) -> String {
         .to_string()
 }
 
-/// A row in the fleet list.
-///
-/// The two are rendered differently and accept different actions, because one
-/// is a process Armada controls and the other is somebody else's terminal.
-pub enum FleetItem<'a> {
-    Owned(&'a Session),
-    External(&'a Discovered),
+/// One session as the screen shows it, whoever started it.
+#[derive(Debug, Clone)]
+pub struct Row<'a> {
+    pub key: Selection,
+    /// The group it is listed in, which may lag behind `standing`.
+    pub filed: Standing,
+    pub standing: Standing,
+    /// Whether that changed a moment ago.
+    pub fresh: bool,
+    pub label: &'a str,
+    pub agent: &'a str,
+    /// Where it runs: `armada`, `tmux` or `elsewhere`.
+    pub place: &'static str,
+    pub state: String,
+    /// Whether the state was reported rather than guessed.
+    pub observed: bool,
+    /// What it asks, said last, or is running.
+    pub note: Option<&'a str>,
+    pub cwd: Option<&'a Path>,
+    pub activity: Option<&'a Activity>,
+}
+
+/// A session as it was when last looked at.
+struct Known {
+    key: Selection,
+    standing: Standing,
+    /// When it was seen to become that. `None` if it was found that way.
+    changed: Option<Instant>,
+    label: String,
+    agent: String,
+}
+
+/// A session that began, ended or changed its standing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub key: Selection,
+    pub label: String,
+    pub agent: String,
+    /// `None` if it was not there before.
+    pub from: Option<Standing>,
+    /// `None` if it is not there any more.
+    pub to: Option<Standing>,
+    /// It needs you because it asked something, not because it finished.
+    pub asked: bool,
+    /// Its last turn was cut short.
+    pub interrupted: bool,
+    pub note: Option<String>,
 }
 
 /// An agent session Armada did not start, from any agent it can discover.
@@ -1005,6 +1431,11 @@ pub struct Discovered {
     pub busy_since: Option<SystemTime>,
     /// What its transcript suggests it is doing, for agents that say nothing.
     pub progress: Option<String>,
+    pub phase: Option<Phase>,
+    /// What its screen seems to ask.
+    pub asking: Option<String>,
+    /// Whether the operator has seen that it finished.
+    pub seen: bool,
     /// The last thing a hook said about this session, if Armada's hook is
     /// installed globally and this session has run a tool since.
     pub reported: Option<Observed>,
@@ -1025,6 +1456,9 @@ impl Discovered {
             status_needs_you: found.needs_you,
             busy_since: found.busy_since,
             progress: None,
+            phase: None,
+            asking: None,
+            seen: false,
             reported: None,
             place,
             pid: found.pid,
@@ -1037,7 +1471,10 @@ impl Discovered {
     /// A hook report is first-hand and outranks the registry's status field,
     /// which is a leftover that nothing refreshes when a session goes quiet.
     pub fn detail(&self) -> String {
-        match &self.reported {
+        if self.asks().is_some() {
+            return "NEEDS YOU".into();
+        }
+        match self.current_report() {
             Some(o) => o.label(),
             None => self
                 .status
@@ -1047,10 +1484,31 @@ impl Discovered {
         }
     }
 
-    pub fn needs_you(&self) -> bool {
-        match &self.reported {
-            Some(o) => o.needs_you(),
-            None => self.status_needs_you,
+    /// The last report, unless it is that it finished and you know.
+    fn current_report(&self) -> Option<&Observed> {
+        let known = |o: &&Observed| self.seen && matches!(o, Observed::Waiting { .. });
+        self.reported.as_ref().filter(|o| !known(o))
+    }
+
+    /// What it seems to ask, unless it has said better itself.
+    fn asks(&self) -> Option<&str> {
+        let told = self.reported.as_ref().is_some_and(Observed::needs_you);
+        self.asking.as_deref().filter(|_| !told)
+    }
+
+    fn standing(&self) -> Standing {
+        if self.asks().is_some() {
+            return Standing::NeedsYou;
+        }
+        match self.current_report() {
+            Some(o) if o.needs_you() => Standing::NeedsYou,
+            Some(_) => Standing::Working,
+            None if self.status_needs_you => Standing::NeedsYou,
+            None if self.busy_since.is_some() => Standing::Working,
+            None if self.status.is_none() && self.phase == Some(Phase::Working) => {
+                Standing::Working
+            }
+            None => Standing::Idle,
         }
     }
 }
@@ -1108,11 +1566,20 @@ mod tests {
             status_needs_you: false,
             busy_since: None,
             progress: None,
+            phase: None,
+            asking: None,
+            seen: false,
             reported: None,
             place: Place::Elsewhere,
             pid: None,
             cwd: None,
         }
+    }
+
+    fn working() -> Activity {
+        let mut activity = Activity::default();
+        activity.phase = Some(Phase::Working);
+        activity
     }
 
     fn stop_hook(session_id: &str) -> HookEvent {
@@ -1141,10 +1608,10 @@ mod tests {
         let row = &fleet.external[0];
         assert_eq!(row.detail(), "WAITING");
         assert!(
-            row.needs_you(),
+            row.standing() == Standing::NeedsYou,
             "and it must count toward the attention tally"
         );
-        assert_eq!(fleet.needing_attention(), 1);
+        assert_eq!(fleet.count(Standing::NeedsYou), 1);
     }
 
     #[test]
@@ -1193,9 +1660,13 @@ mod tests {
             fleet.external = vec![discovered("claude", "a")];
             fleet.reconcile_selection();
             fleet.apply_hook(&permission_hook("a"));
-            assert_eq!(fleet.needing_attention(), 0, "not until the next tick");
+            assert_eq!(
+                fleet.count(Standing::NeedsYou),
+                0,
+                "not until the next tick"
+            );
             fleet.tick();
-            assert_eq!(fleet.needing_attention(), 1);
+            assert_eq!(fleet.count(Standing::NeedsYou), 1);
             fleet
         };
 
@@ -1235,13 +1706,7 @@ mod tests {
         fleet.external = vec![discovered("codex", "a")];
         fleet.tick();
         assert_eq!(fleet.external[0].detail(), "no recent status");
-        fleet.set_activity(
-            "a".into(),
-            Activity {
-                phase: Some(Phase::Working),
-                ..Default::default()
-            },
-        );
+        fleet.set_activity("a".into(), working());
         fleet.tick();
         assert_eq!(fleet.external[0].detail(), "working");
     }
@@ -1255,14 +1720,14 @@ mod tests {
 
         fleet.apply_hook(&stop_hook("sid-1"));
         fleet.apply_reports();
-        assert!(fleet.external[0].needs_you());
+        assert!(fleet.external[0].standing() == Standing::NeedsYou);
 
         fleet.apply_hook(&HookEvent::UserPrompt {
             session_id: "sid-1".into(),
         });
         fleet.apply_reports();
-        assert!(!fleet.external[0].needs_you());
-        assert_eq!(fleet.external[0].detail(), "no recent status");
+        assert!(fleet.external[0].standing() != Standing::NeedsYou);
+        assert_eq!(fleet.external[0].detail(), "working");
     }
 
     #[test]
@@ -1385,6 +1850,9 @@ mod tests {
             last_bytes: 0,
             last_output: Instant::now(),
             exit: None,
+            phase: None,
+            asking: None,
+            seen: false,
             drawn: None,
         });
 
@@ -1395,11 +1863,185 @@ mod tests {
         fleet.set_discovered(vec![found]);
 
         assert!(fleet.external.is_empty(), "it must not be listed twice");
-        assert!(fleet.get(&id).unwrap().state().needs_you());
+        assert!(fleet.get(&id).unwrap().standing() == Standing::NeedsYou);
         assert_eq!(
             fleet.apply_hook(&stop_hook("new")).as_deref(),
             Some("armada")
         );
+    }
+
+    fn labels(fleet: &Fleet) -> Vec<(Standing, String)> {
+        let rows = fleet.rows();
+        rows.iter()
+            .map(|r| (r.filed, r.label.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn rows_are_filed_by_what_they_mean_but_not_under_your_hands() {
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
+        fleet.set_discovered(vec![
+            discovered("codex", "a"),
+            discovered("codex", "b"),
+            discovered("codex", "c"),
+        ]);
+        fleet.set_activity("b".into(), working());
+        fleet.apply_hook(&permission_hook("c"));
+        fleet.tick();
+        use Standing::*;
+        let filed = |rows: &[(Standing, &str)]| -> Vec<_> {
+            rows.iter().map(|(s, l)| (*s, l.to_string())).collect()
+        };
+        let before = filed(&[(NeedsYou, "c"), (Working, "b"), (Idle, "a")]);
+        assert_eq!(labels(&fleet), before);
+        assert_eq!(fleet.selected_row().unwrap().label, "a", "the cursor stays");
+
+        // While you are moving about, what changes says so but stays put, and
+        // what is new joins the end of its group.
+        fleet.select_prev();
+        fleet.apply_hook(&permission_hook("a"));
+        fleet.set_discovered(vec![
+            discovered("codex", "a"),
+            discovered("codex", "b"),
+            discovered("codex", "c"),
+            discovered("codex", "d"),
+        ]);
+        fleet.apply_hook(&permission_hook("d"));
+        fleet.tick();
+        assert_eq!(
+            labels(&fleet),
+            filed(&[
+                (NeedsYou, "c"),
+                (NeedsYou, "d"),
+                (Working, "b"),
+                (Idle, "a")
+            ])
+        );
+        assert_eq!(fleet.rows()[3].standing, NeedsYou);
+
+        fleet.moved = Instant::now().checked_sub(HANDS_OFF * 2);
+        fleet.tick();
+        assert_eq!(
+            labels(&fleet),
+            filed(&[
+                (NeedsYou, "a"),
+                (NeedsYou, "c"),
+                (NeedsYou, "d"),
+                (Working, "b")
+            ])
+        );
+        assert_eq!(fleet.selected_row().unwrap().label, "b");
+    }
+
+    #[test]
+    fn a_filter_narrows_the_list_but_hides_nobody_who_needs_you() {
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
+        let mut far = discovered("agy", "far");
+        far.cwd = Some("/x/Tidepool".into());
+        fleet.set_discovered(vec![discovered("claude", "near"), far]);
+        fleet.set_filter("agy tide".into());
+        assert_eq!(fleet.selected_row().unwrap().label, "far");
+        assert_eq!(fleet.rows().len(), 1);
+
+        fleet.apply_hook(&permission_hook("near"));
+        fleet.tick();
+        assert_eq!(fleet.count(Standing::NeedsYou), 1, "counted all the same");
+        assert!(fleet.select_next_needing_attention());
+        assert_eq!(fleet.selected_row().unwrap().label, "near");
+        assert_eq!(fleet.filter(), "");
+    }
+
+    #[test]
+    fn a_finished_session_stops_asking_once_you_have_seen_it() {
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
+        fleet.set_discovered(vec![discovered("claude", "a"), discovered("claude", "b")]);
+        for sid in ["a", "b"] {
+            fleet.apply_hook(&stop_hook(sid));
+        }
+        fleet.tick();
+        assert_eq!(fleet.count(Standing::NeedsYou), 2);
+        fleet.saw_selected();
+        assert_eq!(fleet.count(Standing::NeedsYou), 1);
+        // Finishing again is news again.
+        fleet.apply_hook(&stop_hook("a"));
+        fleet.tick();
+        assert_eq!(fleet.count(Standing::NeedsYou), 2);
+
+        // A question is not settled by being looked at.
+        fleet.apply_hook(&permission_hook("a"));
+        fleet.tick();
+        fleet.saw_selected();
+        assert_eq!(fleet.count(Standing::NeedsYou), 2);
+    }
+
+    #[test]
+    fn a_question_seen_on_screen_counts_but_is_not_called_a_fact() {
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
+        fleet.set_discovered(vec![discovered("agy", "a")]);
+        // Its hooks report that it is working, right up to the question.
+        fleet.apply_hook(&HookEvent::UserPrompt {
+            session_id: "a".into(),
+        });
+        fleet.set_asking([("a".into(), "Run this?".into())].into());
+        fleet.tick();
+        let row = fleet.selected_row().unwrap();
+        assert_eq!(
+            (row.standing, row.note),
+            (Standing::NeedsYou, Some("Run this?"))
+        );
+        assert!(!row.observed);
+
+        fleet.answered();
+        fleet.tick();
+        assert_eq!(fleet.count(Standing::NeedsYou), 0);
+    }
+
+    #[test]
+    fn a_turn_that_ends_without_its_hook_still_ends() {
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
+        fleet.set_discovered(vec![discovered("codex", "a")]);
+        fleet.apply_hook(&HookEvent::UserPrompt {
+            session_id: "a".into(),
+        });
+        fleet.set_activity("a".into(), working());
+        fleet.tick();
+        assert_eq!(fleet.count(Standing::Working), 1);
+        let mut done = working();
+        done.phase = Some(Phase::Idle);
+        fleet.set_activity("a".into(), done);
+        fleet.tick();
+        assert_eq!(fleet.count(Standing::Working), 0);
+    }
+
+    #[test]
+    fn changes_are_reported_once_and_not_while_taking_stock() {
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
+        fleet.set_discovered(vec![discovered("codex", "a"), discovered("codex", "b")]);
+        fleet.set_activity("a".into(), working());
+        fleet.tick();
+        assert_eq!(fleet.take_changes(), []);
+
+        fleet.surveyed = Instant::now().checked_sub(STOCKTAKING * 2);
+        fleet.apply_hook(&permission_hook("a"));
+        fleet.set_discovered(vec![discovered("codex", "a"), discovered("codex", "c")]);
+        fleet.tick();
+        let changes: Vec<_> = fleet
+            .take_changes()
+            .into_iter()
+            .map(|c| (c.label, c.from, c.to, c.asked))
+            .collect();
+        use Standing::*;
+        assert_eq!(
+            changes,
+            [
+                ("a".into(), Some(Working), Some(NeedsYou), true),
+                ("c".into(), None, Some(Idle), true),
+                ("b".into(), Some(Idle), None, false),
+            ]
+        );
+        assert!(fleet.rows()[0].fresh);
+        fleet.tick();
+        assert_eq!(fleet.take_changes(), []);
     }
 
     #[test]
@@ -1421,7 +2063,6 @@ mod tests {
         fleet.select_next();
         fleet.select_prev();
         assert!(fleet.selected().is_none());
-        assert_eq!(fleet.len(), 0);
     }
 }
 

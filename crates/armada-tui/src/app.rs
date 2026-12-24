@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use armada_core::Geometry;
 use armada_pty::SharedGrid;
@@ -12,18 +12,23 @@ use crossterm::ExecutableCommand;
 use crossterm::terminal::{Clear, ClearType};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::{Position, Rect};
 
-use crate::fleet::{Fleet, Selection};
+use crate::clock::Clock;
+use crate::fleet::{Fleet, Selection, Standing};
 use crate::hooks::{HookEvent, HookServer};
-use crate::input::{Input, Key, KeyDecoder, Stdin, read_stdin};
+use crate::input::{Input, Key, KeyDecoder, Mouse, MouseAction, Stdin, read_stdin};
 use crate::ledger::Ledger;
 use crate::locate::Place;
 use crate::notify;
+use crate::palette::{self, Command, Palette};
 use crate::recent;
+use crate::repo::{Changes, FileChange, Repo, RepoEvent, Watch};
 use crate::spawn::{Outcome, SpawnPrompt};
 use crate::survey::{Finding, Survey};
-use crate::terminal::Tui;
-use crate::ui;
+use crate::terminal::{Tui, set_mouse};
+use crate::timeline::{Entry, Kind, Timeline};
+use crate::ui::{self, Hit, layout, theme::Theme};
 
 /// The shortest gap between two frames. A flood of agent output is drawn at
 /// this rate however fast it arrives.
@@ -32,6 +37,15 @@ const MIN_FRAME: Duration = Duration::from_millis(33);
 /// How long to sleep when nothing is happening. Only the terminal size is
 /// polled, and this is how stale it may get.
 const IDLE: Duration = Duration::from_millis(200);
+
+/// How often the mark of a working session turns.
+const BEAT: Duration = Duration::from_millis(330);
+
+/// How often the diff on screen is read again.
+const DIFF_AGE: Duration = Duration::from_secs(3);
+
+/// How far one notch of the wheel moves.
+const NOTCH: isize = 3;
 
 /// How long a lone ESC may be the start of a longer sequence.
 const ESCAPE_WAIT: Duration = Duration::from_millis(50);
@@ -48,6 +62,7 @@ enum Wake {
     Hook(HookEvent),
     Survey(Finding),
     Lens(LensEvent),
+    Repo(RepoEvent),
 }
 
 /// How long without a keystroke before we assume you have walked away, and a
@@ -77,6 +92,29 @@ pub enum Mode {
     Confirm(Confirm),
     /// Typing into this session.
     Focus(Selection),
+    /// Typing what the fleet is to be narrowed down to.
+    Filter,
+    /// Finding a session or command by name.
+    Palette(Box<Palette>),
+    /// Reading what has changed in the selected session's project.
+    Files(Files),
+    /// Moving through the timeline. Counted from the latest event.
+    Timeline(usize),
+    /// Reading about the selected session.
+    Details,
+    Help,
+}
+
+/// Where somebody is in the changed files.
+#[derive(Debug, Default)]
+pub struct Files {
+    pub selected: usize,
+    /// Lines of the diff above the ones on screen.
+    pub scroll: usize,
+    /// The diff last read, and which file it is of.
+    pub diff: Option<(String, Vec<String>)>,
+    /// What was last asked for, and when.
+    asked: Option<(FileChange, Instant)>,
 }
 
 /// Something worth a second keystroke.
@@ -108,10 +146,22 @@ pub struct App {
     /// Shows and reaches panes in the user's own tmux, and the history of any
     /// tmux session. `None` only if its thread could not be started.
     lens: Option<Lens>,
-    /// What the lens last managed to show.
-    lens_shows: Option<Target>,
-    /// A pane that turned out to be gone.
-    lens_lost: Option<Target>,
+    /// What the lens has shown of the panes it is looking at.
+    pictures: Vec<(Target, SharedGrid)>,
+    /// Panes that turned out to be gone.
+    lost: Vec<Target>,
+    /// Whether every terminal is on screen at once, instead of the fleet.
+    wall: bool,
+    timeline: Timeline,
+    /// Asks Git what has changed. `None` if its thread could not be started.
+    repo: Option<Repo>,
+    changes: Option<Changes>,
+    theme: Theme,
+    clock: Clock,
+    /// Turns the mark of a working session.
+    beat: usize,
+    /// Whether clicks come here, rather than selecting text.
+    mouse: bool,
     /// Whether the focused session has the whole screen.
     zoomed: bool,
     /// Lines scrolled back from the live screen of the selected session.
@@ -124,27 +174,46 @@ pub struct App {
     ledger: Option<Ledger>,
     rules: crate::risk::Rules,
     last_interaction: Instant,
-    started: Instant,
+    /// Holds the time still, so that a test sees the same screen every time.
+    #[cfg(test)]
+    pub stopped_at: Option<SystemTime>,
 }
 
 impl App {
     pub fn new(terminal_size: (u16, u16)) -> Self {
-        let (waker, wakes) = mpsc::channel();
-        let roots = std::env::var_os("HOME")
+        let server = private_server();
+        let mut app = Self::alone(terminal_size, server.clone());
+        app.theme = Theme::detect();
+        app.clock = Clock::new(SystemTime::now());
+        app.rules = crate::risk::Rules::load();
+        app.ledger = Ledger::open();
+        app.project_roots = std::env::var_os("HOME")
             .map(|home| vec![PathBuf::from(home).join("Projects")])
             .unwrap_or_default();
-
-        let server = private_server();
-        let mut fleet = Fleet::new(preview_geometry(terminal_size), server.clone());
 
         // Hooks are what turn guessed states into observed ones. If the
         // endpoint cannot be bound the cockpit still runs — it just goes back
         // to inferring, and says so by rendering everything dim.
-        let hooks = bind_hooks(&waker);
-        if let (Some(server), Some(binary)) = (&hooks, hook_binary()) {
-            fleet.set_hook_endpoint(binary, server.socket_path().to_path_buf());
+        app.hooks = bind_hooks(&app.waker);
+        if let (Some(server), Some(binary)) = (&app.hooks, hook_binary()) {
+            app.fleet
+                .set_hook_endpoint(binary, server.socket_path().to_path_buf());
         }
 
+        let tx = app.waker.clone();
+        let report = move |finding| drop(tx.send(Wake::Survey(finding)));
+        app.survey = Survey::spawn(server, report).ok();
+        let tx = app.waker.clone();
+        app.lens = Lens::spawn(move |event| drop(tx.send(Wake::Lens(event)))).ok();
+        let tx = app.waker.clone();
+        app.repo = Repo::spawn(move |event| drop(tx.send(Wake::Repo(event)))).ok();
+        app
+    }
+
+    /// A cockpit that looks at nothing outside itself.
+    pub fn alone(terminal_size: (u16, u16), server: Option<Server>) -> Self {
+        let (waker, wakes) = mpsc::channel();
+        let mut fleet = Fleet::new(preview_geometry(terminal_size), server);
         let output_pending = Arc::new(AtomicBool::new(false));
         let (pending, tx) = (Arc::clone(&output_pending), waker.clone());
         fleet.on_output(move || {
@@ -152,43 +221,58 @@ impl App {
                 let _ = tx.send(Wake::Output);
             }
         });
-
-        let tx = waker.clone();
-        let survey = Survey::spawn(server, move |finding| {
-            drop(tx.send(Wake::Survey(finding)));
-        })
-        .ok();
-        let tx = waker.clone();
-        let lens = Lens::spawn(move |event| drop(tx.send(Wake::Lens(event)))).ok();
-
         Self {
             fleet,
             mode: Mode::Fleet,
             wakes,
             waker,
             output_pending,
-            survey,
+            survey: None,
             decoder: KeyDecoder::new(),
             should_quit: false,
             status: None,
-            project_roots: roots,
+            project_roots: Vec::new(),
             terminal_size,
-            lens,
-            lens_shows: None,
-            lens_lost: None,
+            lens: None,
+            pictures: Vec::new(),
+            lost: Vec::new(),
+            wall: false,
+            timeline: Timeline::default(),
+            repo: None,
+            changes: None,
+            theme: Theme::new(ui::theme::Depth::True),
+            clock: Clock::utc(),
+            beat: 0,
+            mouse: true,
             zoomed: false,
             back: 0,
             back_of: None,
-            hooks,
-            ledger: Ledger::open(),
-            rules: crate::risk::Rules::load(),
+            hooks: None,
+            ledger: None,
+            rules: crate::risk::Rules::defaults(),
             last_interaction: Instant::now(),
-            started: Instant::now(),
+            #[cfg(test)]
+            stopped_at: None,
         }
     }
 
     pub fn fleet(&self) -> &Fleet {
         &self.fleet
+    }
+
+    #[cfg(test)]
+    pub fn fleet_mut(&mut self) -> &mut Fleet {
+        &mut self.fleet
+    }
+
+    #[cfg(test)]
+    pub fn timeline_mut(&mut self) -> &mut Timeline {
+        &mut self.timeline
+    }
+
+    #[cfg(test)]
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
     }
 
     pub fn mode(&self) -> &Mode {
@@ -208,52 +292,104 @@ impl App {
         self.back
     }
 
-    /// The screen of the selected session, if Armada can show one.
-    pub fn screen(&self) -> Option<&SharedGrid> {
-        let live = self.fleet.selected().map(|s| &s.grid);
-        let Some(wanted) = self.lens_target() else {
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
+    pub fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
+    pub fn now(&self) -> SystemTime {
+        #[cfg(test)]
+        if let Some(at) = self.stopped_at {
+            return at;
+        }
+        SystemTime::now()
+    }
+
+    pub fn beat(&self) -> usize {
+        self.beat
+    }
+
+    pub fn timeline(&self) -> &Timeline {
+        &self.timeline
+    }
+
+    /// Whether every terminal is on screen at once.
+    pub fn in_wall(&self) -> bool {
+        self.wall
+    }
+
+    /// What has changed where the selected session works, once that is known.
+    pub fn changes(&self) -> Option<&Changes> {
+        let row = self.fleet.selected_row()?;
+        let changes = self.changes.as_ref()?;
+        (row.cwd == Some(&changes.cwd)).then_some(changes)
+    }
+
+    pub fn ledger_path(&self) -> Option<PathBuf> {
+        self.ledger.as_ref().map(|l| l.path().to_path_buf())
+    }
+
+    /// A session's screen, if Armada can show it.
+    pub fn screen(&self, key: &Selection) -> Option<SharedGrid> {
+        let live = match key {
+            Selection::Owned(id) => self.fleet.get(id).map(|s| s.grid.clone()),
+            Selection::Discovered(_) => None,
+        };
+        let Some(wanted) = self.lens_target(key) else {
             return live;
         };
-        // Whatever the lens showed before may have been a different session.
-        let ready = self
-            .lens_shows
-            .as_ref()
-            .is_some_and(|t| t.pane == wanted.pane && t.server == wanted.server);
-        self.lens
-            .as_ref()
-            .filter(|_| ready)
-            .map(Lens::grid)
-            .or(live)
+        let picture = self.pictures.iter().find(|(t, _)| t.same_pane(&wanted));
+        picture.map(|(_, grid)| grid.clone()).or(live)
     }
 
-    /// Whether the selected session's pane has gone since it was found.
-    pub fn pane_lost(&self) -> bool {
-        self.lens_lost.is_some() && self.lens_lost == self.lens_target()
+    /// Whether a session's pane has gone since it was found.
+    pub fn pane_lost(&self, key: &Selection) -> bool {
+        let target = self.lens_target(key);
+        target.is_some_and(|t| self.lost.iter().any(|l| l.same_pane(&t)))
     }
 
-    /// What the lens should be looking at: a pane Armada has no client on, or
-    /// the past of one it does.
-    fn lens_target(&self) -> Option<Target> {
-        if let Some(session) = self.fleet.selected() {
-            let name = session.hosted.as_ref().filter(|_| self.back > 0)?;
-            return Some(Target {
-                server: self.fleet.server()?.clone(),
-                pane: format!("={name}:"),
-                back: self.back,
-            });
-        }
-        match &self.fleet.selected_external()?.place {
-            Place::Pane(pane) => Some(Target {
-                server: Server::users(),
-                pane: pane.clone(),
-                back: self.back,
-            }),
-            _ => None,
+    /// What the lens should look at to show a session: a pane Armada has no
+    /// client on, or the past of one it does.
+    fn lens_target(&self, key: &Selection) -> Option<Target> {
+        let selected = self.fleet.selection() == Some(key);
+        let back = if selected { self.back } else { 0 };
+        match key {
+            Selection::Owned(id) => {
+                let name = self.fleet.get(id)?.hosted.as_ref().filter(|_| back > 0)?;
+                Some(Target {
+                    server: self.fleet.server()?.clone(),
+                    pane: format!("={name}:"),
+                    back,
+                })
+            }
+            Selection::Discovered(_) => match self.fleet.place(key)? {
+                Place::Pane(pane) => Some(Target {
+                    server: Server::users(),
+                    pane: pane.clone(),
+                    back,
+                }),
+                _ => None,
+            },
         }
     }
 
-    pub fn uptime(&self) -> Duration {
-        self.started.elapsed()
+    /// Every pane with a place on screen now.
+    fn lens_targets(&self) -> Vec<Target> {
+        let shown: Vec<Selection> = if self.wall && !self.zoomed {
+            let body = layout::areas(self.area()).body;
+            let tiles = ui::wall::shown(self, body);
+            tiles.into_iter().map(|(key, _)| key).collect()
+        } else {
+            self.fleet.selection().cloned().into_iter().collect()
+        };
+        shown.iter().filter_map(|k| self.lens_target(k)).collect()
+    }
+
+    fn area(&self) -> Rect {
+        Rect::new(0, 0, self.terminal_size.0, self.terminal_size.1)
     }
 
     pub fn rules(&self) -> &crate::risk::Rules {
@@ -290,6 +426,7 @@ impl App {
 
         let mut last_frame: Option<Instant> = None;
         let mut last_second = Instant::now();
+        let mut last_beat = Instant::now();
         let mut dirty = true;
 
         while !self.should_quit {
@@ -321,11 +458,19 @@ impl App {
             }
 
             dirty |= self.poll_resize(terminal)?;
-            dirty |= self.fleet.tick();
+            dirty |= self.tick();
+            if last_beat.elapsed() >= BEAT && !self.zoomed {
+                last_beat = Instant::now();
+                if self.fleet.count(Standing::Working) > 0 {
+                    self.beat = self.beat.wrapping_add(1);
+                    dirty = true;
+                }
+            }
             if last_second.elapsed() >= SECOND {
                 last_second = Instant::now();
                 self.reload_rules();
                 self.reclaim_hooks();
+                self.clock.refresh(SystemTime::now());
                 dirty = true;
             }
 
@@ -345,6 +490,29 @@ impl App {
         Ok(())
     }
 
+    /// Bring the fleet up to date, and note what has changed in it. Returns
+    /// whether the screen may have.
+    pub fn tick(&mut self) -> bool {
+        let changed = self.fleet.tick();
+        let now = self.now();
+        for change in self.fleet.take_changes() {
+            self.note(|line| line.record(change, now));
+        }
+        changed
+    }
+
+    /// Add to the timeline, without what somebody is reading moving under them.
+    fn note(&mut self, add: impl FnOnce(&mut Timeline)) {
+        let before = self.timeline.len();
+        add(&mut self.timeline);
+        let added = self.timeline.len() - before;
+        if let Mode::Timeline(selected) = &mut self.mode
+            && *selected > 0
+        {
+            *selected += added;
+        }
+    }
+
     /// Keep everything that depends on the selection in step with it.
     fn follow_selection(&mut self) {
         let selection = self.fleet.selection().cloned();
@@ -357,7 +525,7 @@ impl App {
             let over = if Some(target) != selection.as_ref() {
                 // Never let keystrokes meant for one agent reach another.
                 Some("that session is gone")
-            } else if self.pane_lost() {
+            } else if self.pane_lost(target) {
                 Some("that pane has closed")
             } else {
                 let exited = |s: &crate::fleet::Session| {
@@ -374,16 +542,80 @@ impl App {
             }
         }
 
-        let target = self.lens_target();
+        let targets = self.lens_targets();
+        let wanted = |t: &Target| targets.iter().any(|w| w.same_pane(t));
+        self.pictures.retain(|(t, _)| wanted(t));
+        self.lost.retain(wanted);
         if let Some(lens) = &mut self.lens {
-            lens.look(target);
+            lens.look(targets);
+        }
+        self.follow_repo();
+    }
+
+    /// Have Git asked about the selected project while anything shows it.
+    fn follow_repo(&mut self) {
+        let open = matches!(self.mode, Mode::Files(_) | Mode::Details);
+        let on_screen = layout::areas(self.area()).details.is_some() && !self.wall && !self.zoomed;
+        let row = self.fleet.selected_row().filter(|_| open || on_screen);
+        let watch = row.and_then(|r| {
+            let edited = r.activity.and_then(|a| a.last_edited.as_deref());
+            Some(Watch {
+                cwd: r.cwd?.to_path_buf(),
+                fallback: edited.and_then(|file| file.parent()).map(Into::into),
+                lively: r.standing == Standing::Working,
+            })
+        });
+        let Some(repo) = &mut self.repo else { return };
+        repo.watch(watch);
+
+        let selected = self.fleet.selected_row().and_then(|r| r.cwd);
+        let Some(changes) = self.changes.as_ref().filter(|c| Some(&*c.cwd) == selected) else {
+            return;
+        };
+        let (Mode::Files(files), Some(root)) = (&mut self.mode, &changes.root) else {
+            return;
+        };
+        files.selected = files.selected.min(changes.files.len().saturating_sub(1));
+        let Some(file) = changes.files.get(files.selected) else {
+            return;
+        };
+        let asked = files.asked.as_ref();
+        if asked.is_none_or(|(what, at)| what != file || at.elapsed() > DIFF_AGE) {
+            repo.diff(root, file);
+            files.asked = Some((file.clone(), Instant::now()));
         }
     }
 
-    fn on_lens(&mut self, event: LensEvent) {
+    pub fn on_repo(&mut self, event: RepoEvent) {
         match event {
-            LensEvent::Shown { target, oldest } => {
-                let current = self.lens_target().is_some_and(|t| t.pane == target.pane);
+            RepoEvent::Changes(changes) => {
+                // Stay on the same file, wherever in the list it is now.
+                if let Mode::Files(files) = &mut self.mode
+                    && let Some((asked, _)) = &files.asked
+                    && let Some(i) = changes.files.iter().position(|f| f.path == asked.path)
+                {
+                    files.selected = i;
+                }
+                self.changes = Some(changes);
+            }
+            RepoEvent::Diff { path, lines } => {
+                if let Mode::Files(files) = &mut self.mode {
+                    files.scroll = files.scroll.min(lines.len().saturating_sub(1));
+                    files.diff = Some((path, lines));
+                }
+            }
+        }
+    }
+
+    pub fn on_lens(&mut self, event: LensEvent) {
+        match event {
+            LensEvent::Shown {
+                target,
+                grid,
+                oldest,
+            } => {
+                let selected = self.fleet.selection().and_then(|k| self.lens_target(k));
+                let current = selected.is_some_and(|t| t.same_pane(&target));
                 if oldest && current && target.back < self.back {
                     self.back = target.back;
                     if target.back == 0 {
@@ -391,10 +623,11 @@ impl App {
                             Some("nothing to scroll: this agent keeps its own history".into());
                     }
                 }
-                self.lens_shows = Some(target);
-                self.lens_lost = None;
+                self.lost.retain(|t| !t.same_pane(&target));
+                self.pictures.retain(|(t, _)| !t.same_pane(&target));
+                self.pictures.push((target, grid));
             }
-            LensEvent::Lost(target) => self.lens_lost = Some(target),
+            LensEvent::Lost(target) => self.lost.push(target),
         }
     }
 
@@ -406,6 +639,8 @@ impl App {
                 // moving around the fleet is.
                 self.last_interaction = Instant::now();
                 self.on_input(&bytes);
+                // Whatever it has said, you are looking at it.
+                self.fleet.saw_selected();
             }
             // Nobody can reach us any more. Agents on the tmux server carry on;
             // any running directly under the cockpit end with it, which is
@@ -419,8 +654,10 @@ impl App {
             }
             Wake::Hook(event) => self.on_hook(&event),
             Wake::Lens(event) => self.on_lens(event),
+            Wake::Repo(event) => self.on_repo(event),
             Wake::Survey(Finding::Hosted(listed)) => self.fleet.set_hosted(listed),
             Wake::Survey(Finding::Sessions(found)) => self.fleet.set_discovered(found),
+            Wake::Survey(Finding::Asking(asking)) => self.fleet.set_asking(asking),
             Wake::Survey(Finding::Activity {
                 session_id,
                 activity,
@@ -436,14 +673,19 @@ impl App {
     }
 
     /// Handle one keystroke, in whichever mode the one before it left us.
-    fn on_event(&mut self, event: &Input) {
+    pub fn on_event(&mut self, event: &Input) {
+        if let Key::Mouse(mouse) = event.key {
+            return self.on_mouse(mouse);
+        }
         if !matches!(self.mode, Mode::Focus(_)) {
             return self.on_key(&event.key);
         }
         match &event.key {
             _ if event.bytes == [STEP_OUT] => self.step_out(),
-            Key::ShiftPageUp => self.scroll(true),
-            Key::ShiftPageDown => self.scroll(false),
+            // A garbled mouse report. The agent never asked for one.
+            Key::Other if event.bytes.starts_with(b"\x1b[<") => {}
+            Key::ShiftPageUp => self.scroll_page(true),
+            Key::ShiftPageDown => self.scroll_page(false),
             _ => {
                 // Typing is about the live screen, so return to it.
                 self.back = 0;
@@ -457,38 +699,39 @@ impl App {
         if matches!(event.key, Key::Enter | Key::Esc | Key::Char(_)) {
             self.fleet.answered();
         }
-        if let Some(id) = self.fleet.selected_id() {
+        let Some(key) = self.fleet.selection().cloned() else {
+            return;
+        };
+        if let Selection::Owned(id) = key {
             // As it arrived. Re-encoding a decoded keystroke would lose exactly
             // what a full-screen agent cares about.
             self.fleet.write_input(&id, &event.bytes);
-        } else if let (Some(target), Some(lens)) = (self.lens_target(), &self.lens) {
+        } else if let (Some(target), Some(lens)) = (self.lens_target(&key), &self.lens) {
             lens.send(&target.server, &target.pane, vec![for_pane(event)]);
         }
     }
 
     /// Scroll the selected session by half a screen.
-    fn scroll(&mut self, up: bool) {
+    fn scroll_page(&mut self, up: bool) {
+        let half = (self.view().rows / 2).max(1) as isize;
+        self.scroll(if up { half } else { -half });
+    }
+
+    /// Scroll the selected session back by this many lines, or forward.
+    fn scroll(&mut self, lines: isize) {
         let direct = self.fleet.selected().is_some_and(|s| s.hosted.is_none());
         if direct {
             self.status = Some("scrolling back needs tmux".into());
             return;
         }
-        let step = usize::from(self.view().rows / 2).max(1);
-        self.back = if up {
-            self.back + step
-        } else {
-            self.back.saturating_sub(step)
-        };
+        self.back = self.back.saturating_add_signed(lines);
     }
 
     /// The space the selected session's screen is drawn in.
     fn view(&self) -> Geometry {
-        if self.zoomed {
-            let (cols, rows) = self.terminal_size;
-            Geometry::new(cols, rows.saturating_sub(1))
-        } else {
-            preview_geometry(self.terminal_size)
-        }
+        let (cols, rows) = self.terminal_size;
+        let (cols, rows) = layout::screen_size(cols, rows, self.zoomed);
+        Geometry::new(cols, rows)
     }
 
     /// Take the hook socket back once the cockpit that took it has exited.
@@ -539,6 +782,17 @@ impl App {
             ledger.record(label, tool_name, &summary, &risk.rule);
         }
         self.status = Some(format!("{label}: {} — {}", risk.rule, risk.reason));
+        let key = self.fleet.find(event.session_id());
+        let row = key.as_ref().and_then(|k| self.fleet.row(k));
+        let entry = Entry {
+            at: self.now(),
+            kind: Kind::Risky,
+            label: label.to_string(),
+            agent: row.map(|r| r.agent.to_string()).unwrap_or_default(),
+            text: format!("{}: {}", risk.rule, crate::redact::redact(&summary)),
+            key,
+        };
+        self.note(|line| line.add(entry));
     }
 
     /// Notify only when you are not already looking.
@@ -585,7 +839,8 @@ impl App {
             return;
         }
         self.mode = Mode::Focus(selection);
-        self.zoomed = zoomed;
+        // With no pane beside the fleet, the whole screen is the only place.
+        self.zoomed = zoomed || self.wall || layout::areas(self.area()).terminal.is_none();
         self.fit_selected();
     }
 
@@ -641,17 +896,7 @@ impl App {
                 }
                 Outcome::Launch { cwd, command } => {
                     self.mode = Mode::Fleet;
-                    match self.fleet.spawn(&cwd, &command) {
-                        Ok(id) => {
-                            recent::remember(&cwd);
-                            self.status = Some(format!("started {command} in {}", cwd.display()));
-                            let started = self.fleet.get(&id).and_then(|s| s.session_id.as_deref());
-                            if let (Some(survey), Some(id)) = (&self.survey, started) {
-                                survey.watch(id);
-                            }
-                        }
-                        Err(e) => self.status = Some(format!("spawn failed: {e}")),
-                    }
+                    self.launch(&cwd, &command);
                 }
             },
             Mode::Confirm(what) => {
@@ -663,35 +908,163 @@ impl App {
             }
             // Handled before decoding got this far.
             Mode::Focus(_) => {}
+            Mode::Filter => self.on_filter_key(key),
+            Mode::Palette(palette) => match palette.on_key(key) {
+                palette::Outcome::Pending => {}
+                palette::Outcome::Cancelled => self.mode = Mode::Fleet,
+                palette::Outcome::Chosen(command) => {
+                    self.mode = Mode::Fleet;
+                    self.perform(command);
+                }
+            },
+            Mode::Files(_) => self.on_files_key(key),
+            Mode::Timeline(selected) => {
+                let last = self.timeline.len().saturating_sub(1);
+                match key {
+                    Key::Down | Key::Char('j') => *selected = (*selected + 1).min(last),
+                    Key::Up | Key::Char('k') => *selected = selected.saturating_sub(1),
+                    Key::PageDown => *selected = (*selected + 10).min(last),
+                    Key::PageUp => *selected = selected.saturating_sub(10),
+                    Key::Enter => {
+                        let selected = *selected;
+                        self.go_to_event(selected);
+                    }
+                    Key::Esc | Key::Char('t' | 'q') | Key::Ctrl('c') => self.mode = Mode::Fleet,
+                    _ => {}
+                }
+            }
+            // Any key at all, so that nobody has to know which.
+            Mode::Details | Mode::Help => self.mode = Mode::Fleet,
             Mode::Fleet => self.on_fleet_key(key),
+        }
+    }
+
+    fn launch(&mut self, cwd: &std::path::Path, command: &str) {
+        match self.fleet.spawn(cwd, command) {
+            Ok(id) => {
+                recent::remember(cwd);
+                self.status = Some(format!("started {command} in {}", cwd.display()));
+                let started = self.fleet.get(&id).and_then(|s| s.session_id.as_deref());
+                if let (Some(survey), Some(id)) = (&self.survey, started) {
+                    survey.watch(id);
+                }
+            }
+            Err(e) => self.status = Some(format!("spawn failed: {e}")),
+        }
+    }
+
+    fn on_filter_key(&mut self, key: &Key) {
+        let mut filter = self.fleet.filter().to_string();
+        match key {
+            Key::Enter => {
+                self.mode = Mode::Fleet;
+                return;
+            }
+            Key::Esc | Key::Ctrl('c') => {
+                self.mode = Mode::Fleet;
+                filter.clear();
+            }
+            Key::Down => return self.fleet.select_next(),
+            Key::Up => return self.fleet.select_prev(),
+            Key::Backspace => drop(filter.pop()),
+            Key::Char(c) => filter.push(*c),
+            Key::Paste(text) => filter.push_str(text.lines().next().unwrap_or("")),
+            _ => return,
+        }
+        self.fleet.set_filter(filter);
+    }
+
+    fn on_files_key(&mut self, key: &Key) {
+        let half = (ui::files_page(self.area()) / 2).max(1) as isize;
+        match key {
+            Key::Down | Key::Char('j') => self.step_file(1),
+            Key::Up | Key::Char('k') => self.step_file(-1),
+            Key::PageDown | Key::Char(' ' | 'd') => self.scroll_diff(half),
+            Key::PageUp | Key::Char('u') => self.scroll_diff(-half),
+            Key::Esc | Key::Char('f' | 'q') | Key::Ctrl('c') => self.mode = Mode::Fleet,
+            _ => {}
+        }
+    }
+
+    fn step_file(&mut self, by: isize) {
+        let n = self.changes().map_or(0, |c| c.files.len());
+        if let Mode::Files(files) = &mut self.mode {
+            files.selected = files
+                .selected
+                .saturating_add_signed(by)
+                .min(n.saturating_sub(1));
+            files.scroll = 0;
+        }
+    }
+
+    fn scroll_diff(&mut self, by: isize) {
+        let page = ui::files_page(self.area());
+        if let Mode::Files(files) = &mut self.mode {
+            let lines = files.diff.as_ref().map_or(0, |(_, lines)| lines.len());
+            files.scroll = files
+                .scroll
+                .saturating_add_signed(by)
+                .min(lines.saturating_sub(page));
+        }
+    }
+
+    fn go_to_event(&mut self, i: usize) {
+        self.mode = Mode::Fleet;
+        let Some(entry) = self.timeline.latest().nth(i) else {
+            return;
+        };
+        if !entry.key.as_ref().is_some_and(|k| self.fleet.select(k)) {
+            self.status = Some(format!("{} is not there any more", entry.label));
         }
     }
 
     fn on_fleet_key(&mut self, key: &Key) {
         self.status = None;
+        if self.wall {
+            let body = layout::areas(self.area()).body;
+            let row = ui::wall::row_length(self, body) as isize;
+            match key {
+                Key::Right => return self.fleet.select_step(1),
+                Key::Left => return self.fleet.select_step(-1),
+                Key::Down => return self.fleet.select_step(row),
+                Key::Up => return self.fleet.select_step(-row),
+                Key::Esc => {
+                    self.wall = false;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if let Some(command) = palette::command_for(key) {
+            self.perform(command);
+        } else if *key == Key::Esc {
+            self.fleet.set_filter(String::new());
+        }
+    }
 
-        match key {
-            Key::Char('q') | Key::Ctrl('c') => self.quit(),
-            Key::Char('Q') => {
+    fn perform(&mut self, command: Command) {
+        match command {
+            Command::Quit => self.quit(),
+            Command::StopAll => {
                 if self.fleet.running() > 0 {
                     self.mode = Mode::Confirm(Confirm::StopAll);
                 } else {
                     self.should_quit = true;
                 }
             }
-            Key::Char('n') => {
+            Command::New => {
                 let candidates = SpawnPrompt::discover(&recent::read(), &self.project_roots);
                 let prompt = SpawnPrompt::new(candidates, crate::spawn::installed_agents());
                 self.mode = Mode::Spawn(Box::new(prompt));
             }
-            Key::Char('j') | Key::Down => self.fleet.select_next(),
-            Key::Char('k') | Key::Up => self.fleet.select_prev(),
-            Key::Char('g') => {
+            Command::Next => self.fleet.select_next(),
+            Command::Previous => self.fleet.select_prev(),
+            Command::NextWaiting => {
                 if !self.fleet.select_next_needing_attention() {
                     self.status = Some("nothing is waiting on you".into());
                 }
             }
-            Key::Char('x') => {
+            Command::Stop => {
                 // Killing somebody else's session from a list is not something
                 // that should be one keystroke away.
                 if let Some(external) = self.fleet.selected_external() {
@@ -709,7 +1082,7 @@ impl App {
                     self.status = Some("no session selected".into());
                 }
             }
-            Key::Char('d') => {
+            Command::Dismiss => {
                 if self.fleet.selected_external().is_some() {
                     self.status =
                         Some("discovered sessions disappear on their own when they exit".into());
@@ -717,21 +1090,122 @@ impl App {
                     self.status = Some("only finished sessions can be dismissed".into());
                 }
             }
-            Key::Enter => self.focus(false),
-            Key::Char('z') => self.focus(true),
-            Key::PageUp | Key::ShiftPageUp => self.scroll(true),
-            Key::PageDown | Key::ShiftPageDown => self.scroll(false),
-            Key::Char('?') => {
-                let log = self
-                    .ledger
-                    .as_ref()
-                    .map(|l| l.path().display().to_string())
-                    .unwrap_or_else(|| "not available".into());
-                self.status = Some(format!(
-                    "n new · j/k select · g waiting · ⏎ type · z zoom · ^] back · PgUp scroll · x stop · d dismiss · q quit · Q stop all  ·  risk log {log}"
-                ));
+            Command::Type => self.focus(false),
+            Command::Zoom => self.focus(true),
+            Command::ScrollUp => self.scroll_page(true),
+            Command::ScrollDown => self.scroll_page(false),
+            Command::Wall => self.wall = !self.wall,
+            Command::Files => self.open_files(0),
+            Command::Timeline => self.mode = Mode::Timeline(0),
+            Command::Details => self.mode = Mode::Details,
+            Command::Filter => {
+                self.wall = false;
+                self.mode = Mode::Filter;
+            }
+            Command::Palette => {
+                let palette = Palette::new(&self.fleet.rows());
+                self.mode = Mode::Palette(Box::new(palette));
+            }
+            Command::Help => self.mode = Mode::Help,
+            Command::Mouse => {
+                self.mouse = !self.mouse;
+                let _ = set_mouse(self.mouse);
+                self.status = Some(if self.mouse {
+                    "the mouse works in Armada again".into()
+                } else {
+                    "the mouse now selects text; m gives it back to Armada".into()
+                });
+            }
+            Command::Go(key) => {
+                if !self.fleet.select(&key) {
+                    self.status = Some("that session is gone".into());
+                }
+            }
+        }
+    }
+
+    fn open_files(&mut self, selected: usize) {
+        if self.fleet.selection().is_none() {
+            self.status = Some("no session selected".into());
+            return;
+        }
+        self.mode = Mode::Files(Files {
+            selected,
+            ..Files::default()
+        });
+    }
+
+    fn on_mouse(&mut self, mouse: Mouse) {
+        let place = Position::new(mouse.column, mouse.row);
+        let step: isize = match mouse.action {
+            MouseAction::Other => return,
+            MouseAction::Click => 0,
+            MouseAction::WheelUp => -1,
+            MouseAction::WheelDown => 1,
+        };
+        match self.mode {
+            Mode::Spawn(_) | Mode::Palette(_) if step != 0 => {
+                return self.on_key(if step < 0 { &Key::Up } else { &Key::Down });
+            }
+            Mode::Details | Mode::Help if step == 0 => {
+                self.mode = Mode::Fleet;
+                return;
+            }
+            Mode::Spawn(_) | Mode::Palette(_) | Mode::Confirm(_) | Mode::Details | Mode::Help => {
+                return;
             }
             _ => {}
+        }
+        let Some(hit) = ui::hit(self, self.area(), place) else {
+            return;
+        };
+        self.status = None;
+        if step != 0 {
+            return match hit {
+                Hit::Terminal => self.scroll(-step * NOTCH),
+                Hit::Diff => self.scroll_diff(step * NOTCH),
+                Hit::File(_) if matches!(self.mode, Mode::Files(_)) => self.step_file(step),
+                Hit::Event(_) if matches!(self.mode, Mode::Timeline(_)) => {
+                    self.on_key(if step < 0 { &Key::Up } else { &Key::Down });
+                }
+                Hit::Session(_) if matches!(self.mode, Mode::Fleet) && !self.wall => {
+                    self.fleet.select_step(step);
+                }
+                _ => {}
+            };
+        }
+        match hit {
+            Hit::Session(key) => {
+                let again = self.fleet.selection() == Some(&key);
+                let typing = matches!(self.mode, Mode::Focus(_));
+                if typing && !again {
+                    self.step_out();
+                }
+                self.fleet.select(&key);
+                if again && !typing {
+                    self.focus(false);
+                }
+            }
+            Hit::Terminal if !matches!(self.mode, Mode::Focus(_)) => self.focus(false),
+            Hit::Event(i) => {
+                if matches!(self.mode, Mode::Focus(_)) {
+                    self.step_out();
+                }
+                self.go_to_event(i);
+            }
+            Hit::File(i) if matches!(self.mode, Mode::Files(_)) => {
+                let Mode::Files(files) = &self.mode else {
+                    return;
+                };
+                self.step_file(i as isize - files.selected as isize);
+            }
+            Hit::File(i) => {
+                if matches!(self.mode, Mode::Focus(_)) {
+                    self.step_out();
+                }
+                self.open_files(i);
+            }
+            Hit::Terminal | Hit::Diff => {}
         }
     }
 
@@ -750,6 +1224,10 @@ impl App {
         self.terminal_size = size;
 
         self.fleet.resize_all(preview_geometry(size));
+        // The pane being typed into may have no room beside the fleet now.
+        if matches!(self.mode, Mode::Focus(_)) && layout::areas(self.area()).terminal.is_none() {
+            self.zoomed = true;
+        }
         if self.zoomed {
             self.fit_selected();
         }
@@ -826,8 +1304,8 @@ fn force_repaint(terminal: &mut Tui) -> io::Result<()> {
 /// the time in order to avoid a repaint on the occasional deliberate attach.
 pub fn preview_geometry(terminal: (u16, u16)) -> Geometry {
     let (cols, rows) = terminal;
-    let area = ui::preview_area(cols, rows);
-    Geometry::new(area.0, area.1)
+    let (cols, rows) = layout::screen_size(cols, rows, false);
+    Geometry::new(cols, rows)
 }
 
 /// The last six characters of a session id, for a session with no better name.

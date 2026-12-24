@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use crate::activity::{Phase, ToolKind, TranscriptEvent, Usage};
+use crate::time::parse_utc;
 use crate::transcript::{Format, TranscriptReader};
 
 /// `agy` writes `brain/<conversation>/.system_generated/logs/transcript_full.jsonl`.
@@ -46,6 +47,14 @@ impl Format for Brain {
                 continue;
             };
             let arg = |k: &str| call.get("args")?.get(k)?.as_str().map(String::from);
+            // Its tools have been renamed over time, but all name the file.
+            if ["write", "edit", "replace"]
+                .iter()
+                .any(|w| name.starts_with(w))
+            {
+                let file = arg("TargetFile").or_else(|| arg("Path"));
+                out.extend(file.map(|f| TranscriptEvent::Edited(f.into())));
+            }
             // Every MCP call goes through one tool, which would say nothing.
             let (name, kind) = match (name, arg("ServerName"), arg("ToolName")) {
                 ("call_mcp_tool", Some(server), Some(tool)) => (
@@ -65,6 +74,8 @@ impl Format for Brain {
             cache_creation_input_tokens: 0,
         };
         if usage != Usage::default() {
+            let at = step.get("created_at").and_then(Value::as_str);
+            out.extend(at.and_then(parse_utc).map(TranscriptEvent::At));
             out.push(TranscriptEvent::Usage(usage));
             out.push(TranscriptEvent::Context {
                 used: usage.total(),

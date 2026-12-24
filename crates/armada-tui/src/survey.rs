@@ -8,14 +8,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use armada_adapter::activity::Activity;
+use armada_adapter::activity::{Activity, Phase};
 use armada_adapter::transcript::TranscriptReader;
 use armada_adapter::{Agent, Found, agents};
 
 use armada_tmux::{Hosted, Server};
 
+use crate::asking::question;
 use crate::fleet::Discovered;
-use crate::locate::Locator;
+use crate::locate::{Locator, Place};
 
 /// How often to look for sessions started or stopped elsewhere.
 const DISCOVERY_INTERVAL: Duration = Duration::from_secs(3);
@@ -23,12 +24,19 @@ const DISCOVERY_INTERVAL: Duration = Duration::from_secs(3);
 /// How often to read what has been appended to transcripts.
 const TRANSCRIPT_INTERVAL: Duration = Duration::from_secs(1);
 
+/// How long an agent must have written nothing before its screen is looked at
+/// for a question.
+const SILENCE: Duration = Duration::from_secs(3);
+
 /// What a pass over the machine found.
 pub enum Finding {
     /// Every agent session running, including those Armada started.
     Sessions(Vec<Discovered>),
     /// Every session on Armada's own tmux server.
     Hosted(Vec<Hosted>),
+    /// Every session that seems to be asking something, going by its screen,
+    /// and what.
+    Asking(HashMap<String, String>),
     /// New totals for one session.
     Activity {
         session_id: String,
@@ -61,6 +69,8 @@ impl Survey {
                 // empty one is only looked at as often as everything else.
                 let mut hosting = false;
                 let mut last_discovery: Option<Instant> = None;
+                // Panes of sessions that do not say what they are doing.
+                let mut silent: Vec<(String, Place)> = Vec::new();
 
                 loop {
                     let due = last_discovery.is_none_or(|t| t.elapsed() >= DISCOVERY_INTERVAL);
@@ -87,6 +97,11 @@ impl Survey {
                             }
                         }
                         let found = locate(found, &mut locator);
+                        silent = found
+                            .iter()
+                            .filter(|d| d.status.is_none())
+                            .filter_map(|d| Some((d.session.clone()?, d.place.clone())))
+                            .collect();
                         report(Finding::Sessions(found));
                     }
 
@@ -100,6 +115,17 @@ impl Survey {
                                 activity: Box::new(activity.clone()),
                             });
                         }
+                    }
+
+                    if due {
+                        let stuck = silent.iter().filter(|(id, _)| {
+                            let activity = transcripts.get(id).map(|(_, a)| a);
+                            activity.is_some_and(is_silent)
+                        });
+                        let asking = stuck.filter_map(|(id, place)| {
+                            Some((id.clone(), question(&screen(place, server.as_ref())?)?))
+                        });
+                        report(Finding::Asking(asking.collect()));
                     }
 
                     match watched.recv_timeout(TRANSCRIPT_INTERVAL) {
@@ -120,6 +146,20 @@ impl Survey {
     /// is the one agent whose session id is known that early.
     pub fn watch(&self, session_id: &str) {
         let _ = self.watch.send(session_id.to_string());
+    }
+}
+
+/// Whether it should be working, but nothing has come of it for a while.
+fn is_silent(activity: &Activity) -> bool {
+    let quiet = activity.changed.and_then(|at| at.elapsed().ok());
+    activity.phase == Some(Phase::Working) && quiet.is_some_and(|q| q > SILENCE)
+}
+
+fn screen(place: &Place, own: Option<&Server>) -> Option<String> {
+    match place {
+        Place::Hosted(name) => own?.text(&format!("={name}:")),
+        Place::Pane(pane) => Server::users().text(pane),
+        Place::Elsewhere => None,
     }
 }
 

@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
-
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 /// One thing worth knowing that happened in a session.
@@ -7,6 +7,10 @@ use std::time::{Duration, SystemTime};
 pub enum TranscriptEvent {
     /// The agent invoked a tool.
     ToolUse { name: String, kind: ToolKind },
+    /// The agent changed this file with one of its own tools.
+    Edited(PathBuf),
+    /// When the usage that follows was spent.
+    At(SystemTime),
     /// Token accounting for one reply, reported once.
     Usage(Usage),
     /// Further tokens on a reply already counted: not a new turn.
@@ -133,6 +137,14 @@ impl std::ops::AddAssign for Usage {
     }
 }
 
+/// How much of the recent past is kept hour by hour.
+pub const HOURS: usize = 24;
+
+fn hour_of(at: SystemTime) -> u64 {
+    at.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / 3600)
+}
+
 /// Running totals for one agent session — what the ACTIVITY panel renders.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Activity {
@@ -143,6 +155,15 @@ pub struct Activity {
     /// MCP calls by server, so you can see which servers an agent leans on.
     pub mcp_servers: BTreeMap<String, u64>,
     pub usage: Usage,
+    /// Files it changed with its own tools. What a command it ran changed is
+    /// not recorded anywhere.
+    pub edited: BTreeSet<PathBuf>,
+    /// The latest of those.
+    pub last_edited: Option<PathBuf>,
+    /// Tokens written, by hour since 1970, over the last day it was active.
+    pub hourly: BTreeMap<u64, u64>,
+    /// The hour that usage is being counted under.
+    hour: Option<u64>,
     /// Assistant turns seen, i.e. how many times the model has replied.
     pub turns: u64,
     /// The most recent tool call, for the "what is it doing right now" line.
@@ -174,11 +195,18 @@ impl Activity {
                     ToolKind::Builtin => {}
                 }
             }
+            TranscriptEvent::Edited(file) => {
+                self.edited.insert(file.clone());
+                self.last_edited = Some(file.clone());
+            }
+            TranscriptEvent::At(at) => {
+                self.hour = Some(hour_of(*at));
+            }
             TranscriptEvent::Usage(u) => {
-                self.usage += *u;
+                self.spend(*u);
                 self.turns += 1;
             }
-            TranscriptEvent::UsageMore(u) => self.usage += *u,
+            TranscriptEvent::UsageMore(u) => self.spend(*u),
             TranscriptEvent::Model(model) => self.model = Some(model.clone()),
             TranscriptEvent::Context { used, window } => {
                 let known = self.context.and_then(|(_, window)| window);
@@ -190,6 +218,27 @@ impl Activity {
                 self.interruptions += u64::from(*phase == Phase::Interrupted);
             }
         }
+    }
+
+    fn spend(&mut self, usage: Usage) {
+        self.usage += usage;
+        let Some(hour) = self.hour else { return };
+        *self.hourly.entry(hour).or_default() += usage.output_tokens;
+        while let Some(first) = self.hourly.first_entry() {
+            if first.key() + HOURS as u64 > hour {
+                break;
+            }
+            first.remove();
+        }
+    }
+
+    /// Tokens written in each of the last [`HOURS`] hours, the current one last.
+    pub fn last_day(&self, now: SystemTime) -> [u64; HOURS] {
+        let now = hour_of(now);
+        std::array::from_fn(|i| {
+            let hour = (now + 1 + i as u64).checked_sub(HOURS as u64);
+            hour.and_then(|h| self.hourly.get(&h)).copied().unwrap_or(0)
+        })
     }
 
     pub fn apply_all(&mut self, events: &[TranscriptEvent]) {
@@ -331,6 +380,28 @@ mod tests {
         assert_eq!(a.usage.output_tokens, 5);
         assert_eq!(a.turns, 1);
         assert_eq!(a.last_tool.as_deref(), Some("Skill"));
+    }
+
+    #[test]
+    fn a_day_of_tokens_is_kept_by_the_hour() {
+        let at = |hour: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(hour * 3600 + 5);
+        let mut a = Activity::default();
+        let mut spend = |hour, output_tokens| {
+            a.apply(&TranscriptEvent::At(at(hour)));
+            a.apply(&TranscriptEvent::Usage(Usage {
+                output_tokens,
+                ..Default::default()
+            }));
+        };
+        spend(100, 1);
+        spend(101, 2);
+        spend(101, 3);
+        spend(124, 4);
+        assert_eq!(a.usage.output_tokens, 10, "totals cover everything");
+        assert_eq!(a.hourly.len(), 2, "hour 100 is more than a day old");
+        let day = a.last_day(at(124));
+        assert_eq!((day[0], day[23], day.iter().sum::<u64>()), (5, 4, 9));
+        assert_eq!(a.last_day(at(500)), [0; HOURS]);
     }
 
     #[test]

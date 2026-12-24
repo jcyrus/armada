@@ -24,10 +24,30 @@ pub enum Key {
     PageDown,
     ShiftPageUp,
     ShiftPageDown,
+    /// Something the mouse did. Never forwarded: it is about Armada's screen,
+    /// not the agent's.
+    Mouse(Mouse),
     /// Text pasted in one go, without the markers around it.
     Paste(String),
     /// A recognised sequence we have no name for. Carries its bytes so it can
     /// still be forwarded.
+    Other,
+}
+
+/// What the mouse did, and where, counting from 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mouse {
+    pub action: MouseAction,
+    pub column: u16,
+    pub row: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseAction {
+    Click,
+    WheelUp,
+    WheelDown,
+    /// Letting go, and buttons Armada has no use for.
     Other,
 }
 
@@ -165,6 +185,9 @@ fn classify(raw: &[u8]) -> Key {
     {
         return Key::Paste(String::from_utf8_lossy(text).into_owned());
     }
+    if let Some(report) = raw.strip_prefix(b"\x1b[<") {
+        return mouse(report).map_or(Key::Other, Key::Mouse);
+    }
     match raw {
         [0x1b] => Key::Esc,
         [0x0d] | [0x0a] => Key::Enter,
@@ -194,6 +217,26 @@ fn classify(raw: &[u8]) -> Key {
             Err(_) => Key::Other,
         },
     }
+}
+
+/// Read a mouse report: `button;column;row`, then `M`, or `m` on letting go.
+fn mouse(report: &[u8]) -> Option<Mouse> {
+    let report = std::str::from_utf8(report).ok()?;
+    let pressed = report.ends_with('M');
+    let mut fields = report.get(..report.len().checked_sub(1)?)?.split(';');
+    let mut next = || fields.next()?.parse::<u16>().ok();
+    let (button, column, row) = (next()?, next()?, next()?);
+    Some(Mouse {
+        // Shift, Alt and Ctrl are bits 4, 8 and 16, and change nothing here.
+        action: match button & !0b1_1100 {
+            0 if pressed => MouseAction::Click,
+            64 => MouseAction::WheelUp,
+            65 => MouseAction::WheelDown,
+            _ => MouseAction::Other,
+        },
+        column: column.saturating_sub(1),
+        row: row.saturating_sub(1),
+    })
 }
 
 /// Something the stdin thread has to say.
@@ -331,6 +374,20 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].bytes, b"\x1b[1;5A");
         assert_eq!(out[1].bytes, b"x");
+    }
+
+    #[test]
+    fn the_mouse_is_understood() {
+        let what = |raw: &[u8]| match &keys(raw)[..] {
+            [Key::Mouse(m)] => (m.action, m.column, m.row),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(what(b"\x1b[<0;1;1M"), (MouseAction::Click, 0, 0));
+        assert_eq!(what(b"\x1b[<0;12;3m"), (MouseAction::Other, 11, 2));
+        assert_eq!(what(b"\x1b[<68;200;40M"), (MouseAction::WheelUp, 199, 39));
+        assert_eq!(what(b"\x1b[<65;1;1M"), (MouseAction::WheelDown, 0, 0));
+        assert_eq!(keys(b"\x1b[<0;1M"), vec![Key::Other]);
+        assert_eq!(keys(b"\x1b[<M"), vec![Key::Other]);
     }
 
     #[test]

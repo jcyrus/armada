@@ -216,6 +216,12 @@ impl Server {
             .collect()
     }
 
+    /// What a pane shows, as plain text.
+    pub fn text(&self, pane: &str) -> Option<String> {
+        let out = self.run(&["capture-pane", "-p", "-t", pane]).ok()?;
+        Some(String::from_utf8_lossy(&out).into_owned())
+    }
+
     /// End a session and everything running in it.
     pub fn kill(&self, name: &str) -> Result<()> {
         self.run(&["kill-session", "-t", &format!("={name}")])

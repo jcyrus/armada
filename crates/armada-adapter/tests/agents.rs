@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use armada_adapter::activity::{Activity, Phase};
 use armada_adapter::transcript::TranscriptReader;
-use armada_adapter::{antigravity, codex};
+use armada_adapter::{antigravity, claude_code, codex};
 
 struct Dir(PathBuf);
 
@@ -120,4 +120,45 @@ fn an_agy_transcript_is_read() {
     activity.apply_all(&reader.poll());
     assert_eq!(activity.phase, Some(Phase::Idle));
     assert_eq!(activity.turns, 2);
+}
+
+#[test]
+fn files_an_agent_changes_and_when_it_spends_are_read_for_each() {
+    let dir = Dir::new("edits");
+    dir.write(
+        "claude/p/s.jsonl",
+        &[
+            r#"{"type":"assistant","timestamp":"2026-12-24T01:27:03.756Z","message":{"id":"m","usage":{"output_tokens":7},"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/x/a.rs"}},{"type":"tool_use","name":"Read","input":{"file_path":"/x/no.rs"}}]}}"#,
+        ],
+    );
+    let change = |status: &str, file: &str| {
+        format!(
+            r#"{{"type":"event_msg","payload":{{"type":"item_completed","item":{{"type":"FileChange","status":"{status}","changes":{{"{file}":{{}}}}}}}}}}"#
+        )
+    };
+    dir.write(
+        &format!("codex/2026/12/23/rollout-x-{THREAD}.jsonl"),
+        &[
+            &change("completed", "/x/a.rs"),
+            &change("failed", "/x/no.rs"),
+            r#"{"timestamp":"2026-12-24T01:59:59Z","type":"token_usage_record","payload":{"usage":{"output_tokens":7}}}"#,
+        ],
+    );
+    dir.write(
+        "agy/c/.system_generated/logs/transcript_full.jsonl",
+        &[
+            r#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-24T01:00:00Z","output_tokens":7,"tool_calls":[{"name":"view_file","args":{"AbsolutePath":"/x/no.rs"}},{"name":"replace_file_content","args":{"TargetFile":"/x/a.rs"}}]}"#,
+        ],
+    );
+    for reader in [
+        claude_code::transcript_in("s", dir.0.join("claude")),
+        codex::transcript_in(THREAD, dir.0.join("codex")),
+        antigravity::transcript_in("c", dir.0.join("agy")),
+    ] {
+        let activity = read(reader);
+        let edited: Vec<_> = activity.edited.iter().collect();
+        assert_eq!(edited, [&PathBuf::from("/x/a.rs")]);
+        // One o'clock in the morning of the 24th, counted in hours.
+        assert_eq!(activity.hourly, [(20_811 * 24 + 1, 7)].into());
+    }
 }

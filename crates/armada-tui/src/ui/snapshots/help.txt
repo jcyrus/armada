@@ -1,0 +1,48 @@
+ ARMADA    5 agents   ● 1 needs you   1 working     ················▄····▁█▆  40.0k tokens written in 24h   12:00
+╭ FLEET ─────────────────────────╮╭ ● reef · claude ─────────────────────────────────────────────────────────────╮
+│ NEEDS YOU 1                    ││red plain blue ground                                                         │
+│▌● reef                  claude ││May I run this?                                                               │
+│▌  wants to use Bash: car… tmux ││>                                                                             │
+│                                ││                                                                              │
+│ WORKING 1                      ││                                                                              │
+│ ⠋ harbour                codex ││                                                                              │
+│   Bash: pnp╭ HELP ────────────────────────────────────────────────────────────────────────────────╮            │
+│            │ n      start a session                     ^]     while typing: back to the fleet    │            │
+│ IDLE 3     │ ⏎      type into the selected session      ⇧PgUp  while typing: scroll back          │            │
+│ ○ lagoon   │ z      zoom it to the whole screen         click  select, or type into a terminal    │            │
+│   no recent│ g      go to the next that needs you                                                 │            │
+│ ○ a-name-th│ w      watch every terminal at once        ●      asks for something, or finished    │            │
+│   no recent│ f      changed files and their diffs       ⠋      working, as it reports             │            │
+│ ○ 潮汐     │ t      timeline of every agent             ⠋      working, as far as can be told     │            │
+│   no recent│ i      details of the selected session     ○      idle                               │            │
+│            │ /      filter the fleet                    ◆      file the agent edited itself       │            │
+│            │ ^P     find a session or command                                                     │            │
+│            │ j ↓    select the next session             Armada only watches. Agents ask for       │            │
+│            │ k ↑    select the previous session         permission themselves, and you answer     │            │
+│            │ PgUp   scroll back                         them in their own terminal.               │            │
+│            │ PgDn   scroll forward                                                                │            │
+│            │ x      stop the selected session           Risky commands are logged in              │            │
+│            │ d      dismiss a finished session          no file, as it cannot be opened           │            │
+│            │ m      mouse on or off, to select text                                               │            │
+│            │ ?      help                                                                          │            │
+│            │ q      quit, leaving agents running                                                  │            │
+│            │ Q      stop every agent and quit                                                     │            │
+│            ╰──────────────────────────────────────────────────────────────────────────────────────╯            │
+│                                ││                                                                              │
+│                                ││                                                                              │
+│                                ││                                                                              │
+│                                ││                                                                              │
+│                                ││                                                                              │
+│                                ││                                                                              │
+│                                ││                                                                              │
+│                                ││                                                                              │
+│                                ││                                                                              │
+╰────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+╭ TIMELINE ──────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ 12:00  now ● reef                   claude  wants to use Bash: cargo test                                      │
+│ 11:57   3m ⚠ harbour                codex   force-push: git push --force                                       │
+│ 11:48  12m ✓ lagoon                 agy     All 12 tests pass.                                                 │
+│ 10:59   1h + harbour                codex   started                                                            │
+│                                                                                                                │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ Esc close

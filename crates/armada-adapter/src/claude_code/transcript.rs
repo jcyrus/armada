@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use crate::activity::{Phase, ToolKind, TranscriptEvent, Usage};
+use crate::time::parse_utc;
 use crate::transcript::{Format, TranscriptReader};
 
 /// Claude Code writes `~/.claude/projects/<slugified-cwd>/<session-id>.jsonl`.
@@ -77,6 +78,12 @@ impl Format for Projects {
                 continue;
             };
             let input = block.get("input").unwrap_or(&Value::Null);
+            if matches!(name, "Edit" | "MultiEdit" | "Write" | "NotebookEdit") {
+                let file = ["file_path", "notebook_path"]
+                    .iter()
+                    .find_map(|k| input.get(k)?.as_str());
+                out.extend(file.map(|f| TranscriptEvent::Edited(f.into())));
+            }
             out.push(TranscriptEvent::ToolUse {
                 name: name.to_string(),
                 kind: ToolKind::classify(name, input),
@@ -97,6 +104,8 @@ impl Format for Projects {
                 .get("id")
                 .and_then(Value::as_str)
                 .and_then(|id| self.counted.insert(id.to_string(), usage));
+            let at = record.get("timestamp").and_then(Value::as_str);
+            out.extend(at.and_then(parse_utc).map(TranscriptEvent::At));
             match previous {
                 None => out.push(TranscriptEvent::Usage(usage)),
                 Some(before) => {

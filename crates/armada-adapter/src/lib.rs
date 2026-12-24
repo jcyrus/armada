@@ -14,6 +14,7 @@ pub mod antigravity;
 pub mod claude_code;
 pub mod codex;
 pub mod system;
+pub mod time;
 pub mod transcript;
 
 use std::path::PathBuf;

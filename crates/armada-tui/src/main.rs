@@ -8,6 +8,8 @@
 //! directly under the cockpit and end with it, which it says on screen.
 
 mod app;
+mod asking;
+mod clock;
 mod fleet;
 mod hooks;
 mod input;
@@ -15,12 +17,15 @@ mod install;
 mod ledger;
 mod locate;
 mod notify;
+mod palette;
 mod recent;
 mod redact;
+mod repo;
 mod risk;
 mod spawn;
 mod survey;
 mod terminal;
+mod timeline;
 mod ui;
 
 use std::process::ExitCode;
@@ -59,12 +64,23 @@ KEYS:
     z         the same, with the whole screen
     PgUp/PgDn scroll back (with Shift while typing into a session)
     g         jump to the next session waiting on you
+    w         watch every terminal at once
+    f         changed files in the selected session's repository, with diffs
+    t         timeline of what every agent did
+    i         details of the selected session
+    /         filter the list; Ctrl-P finds any session or command
+    m         turn the mouse off or on, to select text with the terminal's own
+    ?         every key, on screen
     x         stop the selected session
     d         dismiss a finished session from the list
     q, ^C     quit; sessions keep running
     Q         stop every session Armada started, and quit
 
+MOUSE:
+    click to select, click a terminal to type into it, wheel to scroll
+
 ENVIRONMENT:
+    NO_COLOR      set to draw without colour
     ARMADA_TMUX   name of Armada's own tmux server, or \"off\" to do without
 ";
 

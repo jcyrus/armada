@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::Thread;
 use crate::activity::{Limit, Phase, ToolKind, TranscriptEvent, Usage};
+use crate::time::{civil, parse_utc};
 use crate::transcript::{Format, TranscriptReader};
 
 /// Codex writes `sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl`.
@@ -103,12 +104,21 @@ impl Format for Rollouts {
             }
             (Some("token_usage_record"), _) => {
                 if let Some(usage) = payload.get("usage") {
+                    let at = record.get("timestamp").and_then(Value::as_str);
+                    out.extend(at.and_then(parse_utc).map(TranscriptEvent::At));
                     out.push(TranscriptEvent::Usage(read_usage(usage)));
                 }
             }
             (_, Some("token_count")) => read_token_count(payload, out),
             (_, Some("item_completed")) => {
-                if let Some((name, kind)) = payload.get("item").and_then(read_tool) {
+                let item = payload.get("item");
+                // Each change is keyed by the file it was made to.
+                if let Some(Value::Object(changes)) = item.and_then(|i| i.get("changes"))
+                    && item.and_then(|i| i.get("status")?.as_str()) == Some("completed")
+                {
+                    out.extend(changes.keys().map(|f| TranscriptEvent::Edited(f.into())));
+                }
+                if let Some((name, kind)) = item.and_then(read_tool) {
                     out.push(TranscriptEvent::ToolUse { name, kind });
                 }
             }
@@ -191,30 +201,9 @@ fn created(id: &str) -> Option<SystemTime> {
     (hex.ends_with('7')).then(|| SystemTime::UNIX_EPOCH + Duration::from_millis(millis))
 }
 
-/// The date of a day counted from 1970-01-01, by Howard Hinnant's algorithm.
-fn civil(day: u64) -> (u64, u64, u64) {
-    let z = day + 719_468;
-    let era = z / 146_097;
-    let doe = z % 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + u64::from(month <= 2);
-    (year, month, doy - (153 * mp + 2) / 5 + 1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dates_are_worked_out_from_a_day_count() {
-        assert_eq!(civil(0), (1970, 1, 1));
-        assert_eq!(civil(11_016), (2000, 2, 29));
-        assert_eq!(civil(20_819), (2027, 1, 1));
-        assert_eq!(civil(20_818), (2026, 12, 31));
-    }
 
     #[test]
     fn only_a_time_based_id_gives_a_time() {

@@ -163,7 +163,7 @@ fn typing_zooming_and_stepping_out_all_leave_the_cockpit_intact() {
     c.keys(b"stty size\r");
     c.expect(&format!("{} {COLS}", ROWS - 1));
     c.keys(STEP_OUT);
-    for pane in ["FLEET", "ACTIVITY", "ARTIFACTS", "ALT-SCREEN"] {
+    for pane in ["FLEET", "WORKING", "ALT-SCREEN"] {
         c.expect(pane);
     }
     c.quits(b"q");
@@ -277,4 +277,90 @@ fn without_tmux_quitting_asks_first() {
     c.keys(b"q");
     c.expect("will stop");
     c.quits(b"y");
+}
+
+#[test]
+fn every_terminal_can_be_watched_at_once_and_reached_from_there() {
+    let sandbox = Sandbox::new();
+    let mut c = sandbox.cockpit();
+    for tag in ["first", "other"] {
+        c.start("sh");
+        c.keys(format!("\recho {tag}-$((40+2))\r").as_bytes());
+        c.expect(&format!("{tag}-42"));
+        c.keys(STEP_OUT);
+        c.expect("help");
+    }
+    c.keys(b"w");
+    c.until("both are on the wall", |s| {
+        s.contains("first-42") && s.contains("other-42") && !s.contains("FLEET")
+    });
+    // A click selects, a second one goes in, and stepping out leads back.
+    c.keys(b"\x1b[<0;5;5M\x1b[<0;5;5m\x1b[<0;5;5M\x1b[<0;5;5m");
+    c.expect("\u{5d} back");
+    c.keys(b"echo from-$((1+1))\r");
+    c.expect("from-2");
+    c.expect_gone("other-42");
+    c.keys(STEP_OUT);
+    c.expect("other-42");
+    c.keys(b"\x1b[C\x1b");
+    c.expect("FLEET");
+    c.quits(b"q");
+}
+
+#[test]
+fn changes_in_the_project_are_shown_with_their_diffs() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.dir.join("Projects/demo");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .arg("-C")
+            .arg(&project)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    git(&["init", "-q"]);
+    std::fs::write(project.join("reef.txt"), "one\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "one"]);
+    std::fs::write(project.join("reef.txt"), "two\n").unwrap();
+
+    let mut c = sandbox.cockpit();
+    c.start("sh");
+    c.keys(b"f");
+    c.expect("reef.txt");
+    c.expect("-one");
+    c.expect("+two");
+    // Read again while it is open, as an agent goes on working.
+    std::fs::write(project.join("reef.txt"), "three\n").unwrap();
+    c.expect("+three");
+    c.keys(b"\x1b");
+    c.expect("FLEET");
+    c.quits(b"q");
+}
+
+#[test]
+fn a_session_is_found_by_name_and_mouse_reports_never_reach_it() {
+    let sandbox = Sandbox::new();
+    let mut c = sandbox.cockpit();
+    c.start("cat");
+    c.keys(b"\x10");
+    c.expect("FIND");
+    c.keys(b"zoom\r");
+    c.expect("\u{5d} back");
+    c.keys(b"\x1b[<0;9;9M\x1b[<0;9;9m\x1b[<65;9;9M\x1b[<0;9Mclean\r");
+    c.until("the line arrives alone", |s| {
+        s.lines().filter(|l| l.trim() == "clean").count() == 2
+    });
+    c.keys(STEP_OUT);
+    c.expect("FLEET");
+    c.quits(b"q");
 }

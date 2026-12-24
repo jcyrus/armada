@@ -1,11 +1,12 @@
 //! Against a real tmux, on sockets of their own.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use armada_core::{ExitReason, Geometry};
-use armada_pty::Vessel;
+use armada_pty::{SharedGrid, Vessel};
 use armada_tmux::{KeyInput, Lens, LensEvent, NewSession, Server, Target};
 
 struct Fixture {
@@ -68,6 +69,14 @@ fn lens() -> (Lens, Receiver<LensEvent>) {
     (Lens::spawn(move |e| drop(tx.send(e))).unwrap(), rx)
 }
 
+/// The grid that the first pane shown is drawn in.
+fn first_shown(events: &Receiver<LensEvent>) -> SharedGrid {
+    match events.recv_timeout(Duration::from_secs(5)) {
+        Ok(LensEvent::Shown { grid, .. }) => grid,
+        other => panic!("nothing shown: {other:?}"),
+    }
+}
+
 #[test]
 fn a_session_outlives_its_client_and_keeps_its_details() {
     let fx = Fixture::new("outlive");
@@ -113,12 +122,11 @@ fn the_lens_shows_types_and_pastes_without_resizing() {
     let fx = Fixture::new("lens");
     // Without echo, so `cat` repeating a line cannot land amid the next one.
     fx.start("one", &["sh", "-c", "stty -echo; echo ready; cat"]);
-    let (mut lens, _events) = lens();
+    let (mut lens, events) = lens();
     let target = fx.target("one");
-    lens.look(Some(target.clone()));
-    eventually("the program is ready", || {
-        lens.grid().contents().contains("ready")
-    });
+    lens.look(vec![target.clone()]);
+    let grid = first_shown(&events);
+    eventually("the program is ready", || grid.contents().contains("ready"));
 
     lens.send(
         &target.server,
@@ -130,10 +138,10 @@ fn the_lens_shows_types_and_pastes_without_resizing() {
         ],
     );
     eventually("everything arrives in order", || {
-        let screen = lens.grid().contents();
+        let screen = grid.contents();
         screen.contains("typed é; pasted 你好;") && screen.contains("second!")
     });
-    assert_eq!(lens.grid().geometry(), Geometry::new(60, 10));
+    assert_eq!(grid.geometry(), Geometry::new(60, 10));
     assert!(
         fx.server.panes().len() == 1,
         "looking must not add anything to the server"
@@ -146,20 +154,19 @@ fn the_lens_looks_back_no_further_than_there_is_history() {
     fx.start("one", &["sh", "-c", "seq -f 'n%g.' 1 50; cat"]);
     let (mut lens, events) = lens();
     let mut target = fx.target("one");
-    lens.look(Some(target.clone()));
-    eventually("the tail is shown", || {
-        lens.grid().contents().contains("n50.")
-    });
+    lens.look(vec![target.clone()]);
+    let grid = first_shown(&events);
+    eventually("the tail is shown", || grid.contents().contains("n50."));
 
     target.back = 10_000;
-    lens.look(Some(target));
+    lens.look(vec![target]);
     eventually("the start is shown", || {
-        let screen = lens.grid().contents();
+        let screen = grid.contents();
         screen.contains("n1.") && !screen.contains("n50.")
     });
     let shown = events.try_iter().last();
     assert!(
-        matches!(&shown, Some(LensEvent::Shown { target, oldest: true }) if target.back > 0 && target.back < 50),
+        matches!(&shown, Some(LensEvent::Shown { target, oldest: true, .. }) if target.back > 0 && target.back < 50),
         "{shown:?}"
     );
 }
@@ -169,12 +176,51 @@ fn a_closed_pane_is_reported_lost() {
     let fx = Fixture::new("lost");
     fx.start("one", &["cat"]);
     let (mut lens, events) = lens();
-    lens.look(Some(fx.target("one")));
+    lens.look(vec![fx.target("one")]);
     eventually("it is shown first", || {
         matches!(events.try_recv(), Ok(LensEvent::Shown { .. }))
     });
     fx.server.kill("one").unwrap();
     eventually("then lost", || {
         matches!(events.try_recv(), Ok(LensEvent::Lost(_)))
+    });
+}
+
+#[test]
+fn several_panes_are_shown_at_once_even_as_one_closes() {
+    let fx = Fixture::new("several");
+    for name in ["one", "two", "three"] {
+        fx.start(name, &["sh", "-c", &format!("echo I-am-{name}; cat")]);
+    }
+    let (mut lens, events) = lens();
+    lens.look(["one", "two", "three"].map(|n| fx.target(n)).to_vec());
+
+    let mut grids = HashMap::new();
+    eventually("each has a screen of its own", || {
+        for event in events.try_iter() {
+            if let LensEvent::Shown { target, grid, .. } = event {
+                grids.insert(target.pane, grid);
+            }
+        }
+        ["one", "two", "three"].iter().all(|n| {
+            let grid = grids.get(&fx.target(n).pane);
+            grid.is_some_and(|g| g.contents().trim() == format!("I-am-{n}"))
+        })
+    });
+
+    fx.server.kill("two").unwrap();
+    eventually("only that one is lost", || {
+        events
+            .try_iter()
+            .any(|e| matches!(e, LensEvent::Lost(t) if t.pane == fx.target("two").pane))
+    });
+    let three = fx.target("three");
+    lens.send(
+        &three.server,
+        &three.pane,
+        vec![KeyInput::Raw(b"more\r".to_vec())],
+    );
+    eventually("the others are still followed", || {
+        grids[&three.pane].contents().contains("more")
     });
 }

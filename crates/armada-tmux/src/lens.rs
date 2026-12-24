@@ -8,11 +8,15 @@ use armada_pty::SharedGrid;
 use crate::keys::{KeyInput, Step, steps};
 use crate::server::Server;
 
-/// Polling while someone is typing, while the pane is changing, and once it has
-/// been still for a while. A capture costs a few milliseconds.
+/// Polling while someone is typing, while a pane is changing, and once nothing
+/// has for a while. Looking costs a process, however many panes are looked at.
 const TYPING: Duration = Duration::from_millis(30);
-const LIVELY: Duration = Duration::from_millis(120);
+const LIVELY: Duration = Duration::from_millis(150);
 const STILL: Duration = Duration::from_millis(500);
+const ASLEEP: Duration = Duration::from_secs(1);
+
+/// Many panes are for keeping an eye on, not for reading as they are written.
+const LIVELY_MANY: Duration = Duration::from_millis(300);
 
 /// A pane to look at, and how far back in its history.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,49 +28,70 @@ pub struct Target {
     pub back: usize,
 }
 
+impl Target {
+    /// Whether both are the same pane, however far back.
+    pub fn same_pane(&self, other: &Self) -> bool {
+        self.pane == other.pane && self.server == other.server
+    }
+}
+
 /// What the lens has to report.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum LensEvent {
-    /// The grid now shows this target. `oldest` means more history was asked for
-    /// than there is, and `target.back` is how much there was.
-    Shown { target: Target, oldest: bool },
+    /// `grid` now shows this target, and is where it will go on being shown.
+    /// `oldest` means more history was asked for than there is, and
+    /// `target.back` is how much there was.
+    Shown {
+        target: Target,
+        grid: SharedGrid,
+        oldest: bool,
+    },
     /// The pane cannot be read any more; most likely it has closed.
     Lost(Target),
 }
 
 enum Request {
-    Look(Option<Target>),
+    Look(Vec<Target>),
     Type(Server, String, Vec<KeyInput>),
 }
 
-/// Shows one pane at a time by taking pictures of it, and types into panes.
+/// Shows panes by taking pictures of them, and types into them.
 ///
-/// It is not a tmux client, so whoever has the pane open sees nothing change:
-/// not its size, not its selected window, not its scroll position.
+/// It is not a tmux client, so whoever has a pane open sees nothing change: not
+/// its size, not its selected window, not its scroll position.
 pub struct Lens {
     requests: Sender<Request>,
+    wanted: Vec<Target>,
+}
+
+/// One pane being looked at.
+struct View {
+    target: Target,
     grid: SharedGrid,
-    wanted: Option<Target>,
+    last: Vec<u8>,
 }
 
 impl Lens {
     pub fn spawn(report: impl Fn(LensEvent) + Send + 'static) -> Result<Self> {
         let (requests, inbox) = mpsc::channel();
-        let grid = SharedGrid::with_scrollback(Geometry::DEFAULT, 0);
-        let screen = grid.clone();
         std::thread::Builder::new()
             .name("armada:lens".into())
             .spawn(move || {
-                let mut target: Option<Target> = None;
-                let mut last: Vec<u8> = Vec::new();
+                let mut views: Vec<View> = Vec::new();
                 let mut changed = Instant::now();
                 let mut typed: Option<Instant> = None;
                 loop {
-                    let wait = match (&target, typed) {
-                        (None, _) => Duration::from_secs(3600),
-                        (_, Some(t)) if t.elapsed() < Duration::from_millis(500) => TYPING,
-                        _ if changed.elapsed() < Duration::from_secs(5) => LIVELY,
-                        _ => STILL,
+                    let wait = if views.is_empty() {
+                        Duration::from_secs(3600)
+                    } else if typed.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+                        TYPING
+                    } else {
+                        match changed.elapsed().as_secs() {
+                            0..5 if views.len() > 1 => LIVELY_MANY,
+                            0..5 => LIVELY,
+                            5..30 => STILL,
+                            _ => ASLEEP,
+                        }
                     };
                     let mut next = match inbox.recv_timeout(wait) {
                         Ok(request) => Some(request),
@@ -75,9 +100,8 @@ impl Lens {
                     };
                     while let Some(request) = next {
                         match request {
-                            Request::Look(new) => {
-                                target = new;
-                                last.clear();
+                            Request::Look(targets) => {
+                                views = turn_to(views, targets);
                                 changed = Instant::now();
                             }
                             Request::Type(server, pane, input) => {
@@ -88,39 +112,40 @@ impl Lens {
                         next = inbox.try_recv().ok();
                     }
 
-                    let Some(looking) = &mut target else { continue };
-                    match picture(looking) {
-                        Some(picture) => {
-                            if picture.bytes != last {
-                                screen.resize(picture.geometry);
-                                screen.sink_bytes(&picture.bytes);
-                                last = picture.bytes;
-                                changed = Instant::now();
-                                report(LensEvent::Shown {
-                                    target: looking.clone(),
-                                    oldest: picture.oldest,
-                                });
-                            }
+                    let pictures = pictures(&views);
+                    let mut found = pictures.into_iter();
+                    views.retain_mut(|view| {
+                        let Some(picture) = found.next().flatten() else {
+                            report(LensEvent::Lost(view.target.clone()));
+                            return false;
+                        };
+                        if picture.bytes != view.last {
+                            view.target.back = picture.back;
+                            view.grid.resize(picture.geometry);
+                            view.grid.sink_bytes(&picture.bytes);
+                            view.last = picture.bytes;
+                            changed = Instant::now();
+                            report(LensEvent::Shown {
+                                target: view.target.clone(),
+                                grid: view.grid.clone(),
+                                oldest: picture.oldest,
+                            });
                         }
-                        None => {
-                            report(LensEvent::Lost(looking.clone()));
-                            target = None;
-                        }
-                    }
+                        true
+                    });
                 }
             })?;
         Ok(Self {
             requests,
-            grid,
-            wanted: None,
+            wanted: Vec::new(),
         })
     }
 
-    /// Choose what to show. Cheap to call repeatedly with the same target.
-    pub fn look(&mut self, target: Option<Target>) {
-        if target != self.wanted {
-            self.wanted = target.clone();
-            let _ = self.requests.send(Request::Look(target));
+    /// Choose what to show. Cheap to call repeatedly with the same targets.
+    pub fn look(&mut self, targets: Vec<Target>) {
+        if targets != self.wanted {
+            self.wanted.clone_from(&targets);
+            let _ = self.requests.send(Request::Look(targets));
         }
     }
 
@@ -130,11 +155,26 @@ impl Lens {
             .requests
             .send(Request::Type(server.clone(), pane.into(), input));
     }
+}
 
-    /// The picture last [`Shown`](LensEvent::Shown).
-    pub fn grid(&self) -> &SharedGrid {
-        &self.grid
-    }
+/// Look at `targets`, going on drawing where a pane was drawn already.
+fn turn_to(mut views: Vec<View>, targets: Vec<Target>) -> Vec<View> {
+    targets
+        .into_iter()
+        .map(|target| {
+            let known = views.iter().position(|v| v.target.same_pane(&target));
+            let grid = match known {
+                Some(i) => views.swap_remove(i).grid,
+                None => SharedGrid::with_scrollback(Geometry::DEFAULT, 0),
+            };
+            View {
+                target,
+                grid,
+                // Whoever asked has yet to be told, even if nothing changed.
+                last: Vec::new(),
+            }
+        })
+        .collect()
 }
 
 fn send(server: &Server, pane: &str, input: &[KeyInput]) {
@@ -165,56 +205,93 @@ struct Picture {
     geometry: Geometry,
     /// Terminal output that draws the whole screen from nothing.
     bytes: Vec<u8>,
+    /// How far back this is: no more than there was history for.
+    back: usize,
     oldest: bool,
 }
 
-/// Capture the target, clamping `back` to the history there is.
-fn picture(target: &mut Target) -> Option<Picture> {
-    const FORMAT: &str = "#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag} \
-        #{history_size}";
-    let pane = target.pane.clone();
-    let from = format!("-{}", target.back);
-    let mut args = vec![
-        "display-message",
-        "-p",
-        "-t",
-        &pane,
-        FORMAT,
-        ";",
-        "capture-pane",
-        "-e",
-        "-p",
-        "-t",
-        &pane,
-    ];
-    if target.back > 0 {
-        args.extend(["-S", &from]);
-    }
-    let out = target.server.run(&args).ok()?;
+const FORMAT: &str = "#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag} \
+    #{history_size}";
 
-    let split = out.iter().position(|b| *b == b'\n')?;
-    let head = std::str::from_utf8(&out[..split]).ok()?;
+/// Printed after each picture, to tell where the next begins.
+const END: &str = ">>armada-end-of-picture<<";
+
+/// Capture every view, in order. `None` for one that cannot be read.
+fn pictures(views: &[View]) -> Vec<Option<Picture>> {
+    let mut found: Vec<Option<Picture>> = views.iter().map(|_| None).collect();
+    let mut left: Vec<usize> = (0..views.len()).collect();
+    while let Some(first) = left.first() {
+        let server = &views[*first].target.server;
+        let (batch, rest): (Vec<usize>, Vec<usize>) = left
+            .into_iter()
+            .partition(|i| &views[*i].target.server == server);
+        left = rest;
+        let targets: Vec<&Target> = batch.iter().map(|i| &views[*i].target).collect();
+        match capture(server, &targets) {
+            Some(pictures) => {
+                for (i, picture) in batch.into_iter().zip(pictures) {
+                    found[i] = Some(picture);
+                }
+            }
+            // One pane that has closed fails them all, so ask for each alone.
+            None if batch.len() > 1 => {
+                for i in batch {
+                    let alone = capture(server, &[&views[i].target]);
+                    found[i] = alone.and_then(|mut p| p.pop());
+                }
+            }
+            None => {}
+        }
+    }
+    found
+}
+
+/// Capture panes of one server with a single command.
+fn capture(server: &Server, targets: &[&Target]) -> Option<Vec<Picture>> {
+    let from: Vec<String> = targets.iter().map(|t| format!("-{}", t.back)).collect();
+    let mut args = Vec::new();
+    for (target, from) in targets.iter().zip(&from) {
+        if !args.is_empty() {
+            args.push(";");
+        }
+        args.extend(["display-message", "-p", "-t", &target.pane, FORMAT, ";"]);
+        args.extend(["capture-pane", "-e", "-p", "-t", &target.pane]);
+        if target.back > 0 {
+            args.extend(["-S", from]);
+        }
+        args.extend([";", "display-message", "-p", END]);
+    }
+    let out = server.run(&args).ok()?;
+
+    let lines: Vec<&[u8]> = out.split(|b| *b == b'\n').collect();
+    let mut each = lines.split(|line| *line == END.as_bytes());
+    targets
+        .iter()
+        .map(|target| develop(each.next()?, target.back))
+        .collect()
+}
+
+/// Turn what tmux printed about one pane into something to draw.
+fn develop(lines: &[&[u8]], back: usize) -> Option<Picture> {
+    let (head, screen) = lines.split_first()?;
+    let head = std::str::from_utf8(head).ok()?;
     let fields: Vec<usize> = head.split(' ').filter_map(|f| f.parse().ok()).collect();
     let [width, height, x, y, cursor, history] = fields[..] else {
         return None;
     };
-    let oldest = target.back > history;
-    target.back = target.back.min(history);
+    let oldest = back > history;
+    let back = back.min(history);
 
     let mut bytes = b"\x1bc".to_vec();
     // From `back` lines up, the capture runs to the bottom of the live screen,
     // so only its first screenful is wanted.
-    for (i, line) in out[split + 1..]
-        .split(|b| *b == b'\n')
-        .take(height)
-        .enumerate()
-    {
+    for (i, line) in screen.iter().take(height).enumerate() {
         if i > 0 {
             bytes.extend_from_slice(b"\r\n");
         }
         bytes.extend_from_slice(line);
     }
-    if target.back > 0 || cursor == 0 {
+    if back > 0 || cursor == 0 {
         bytes.extend_from_slice(b"\x1b[?25l");
     } else {
         bytes.extend_from_slice(format!("\x1b[{};{}H", y + 1, x + 1).as_bytes());
@@ -225,6 +302,7 @@ fn picture(target: &mut Target) -> Option<Picture> {
             height.try_into().unwrap_or(u16::MAX),
         ),
         bytes,
+        back,
         oldest,
     })
 }
