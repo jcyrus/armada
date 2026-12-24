@@ -44,6 +44,8 @@ pub struct NewSession<'a> {
     pub cwd: &'a Path,
     pub argv: &'a [String],
     pub geometry: Geometry,
+    /// Whether it stays once the program has exited, to tell how that ended.
+    pub stays: bool,
 }
 
 /// A session found on a private server.
@@ -93,6 +95,13 @@ impl Server {
     /// The server the user's own terminals are on.
     pub fn users() -> Self {
         Self { select: Vec::new() }
+    }
+
+    /// Whether `$TMUX`, as given, is of a pane on this server.
+    pub fn is_in(&self, tmux: &str) -> bool {
+        let socket = tmux.split(',').next().map(Path::new);
+        let name = socket.and_then(Path::file_name);
+        name.is_some() && self.select.get(1).map(OsString::as_os_str) == name
     }
 
     pub(crate) fn command(&self) -> Command {
@@ -182,10 +191,35 @@ impl Server {
         for (key, value) in &options {
             args.extend([";", "set-option", "-t", &target, key, value]);
         }
+        if !new.stays {
+            args.extend([
+                ";",
+                "set-option",
+                "-w",
+                "-t",
+                &target,
+                "remain-on-exit",
+                "off",
+            ]);
+        }
         self.run(&args).map(drop)
     }
 
-    /// Every session Armada has on this server. Empty if it is not running.
+    /// The terminal of a session, if there is one of that name.
+    pub fn tty(&self, name: &str) -> Option<String> {
+        // Compared here, as tmux makes do with a name that is only like it.
+        let out = self
+            .run(&["list-panes", "-a", "-F", "#{session_name}|#{pane_tty}"])
+            .ok()?;
+        String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|line| line.split_once('|'))
+            .find(|(session, _)| *session == name)
+            .map(|(_, tty)| tty.to_string())
+    }
+
+    /// Every session Armada has on this server that was given a command to show.
+    /// Empty if it is not running.
     pub fn hosted(&self) -> Vec<Hosted> {
         const FORMAT: &str = "#{session_name}|#{pane_dead}|#{pane_dead_status}|\
             #{pane_dead_signal}|#{session_created}|#{pane_tty}|#{@armada_label}|\

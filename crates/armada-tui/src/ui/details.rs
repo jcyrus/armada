@@ -6,12 +6,12 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::{Block, Paragraph, Wrap};
 
 use super::layout::padded;
 use super::text::{clip, clip_path, compact, fit, home_relative, meter, sparkline};
 use super::theme::Theme;
-use super::{heading, pane, summary};
+use super::{heading, pane, ruled, summary};
 use crate::app::App;
 use crate::fleet::{Row, Standing};
 use crate::palette::Command;
@@ -27,29 +27,35 @@ fn split(area: Rect, app: &App) -> [Rect; 2] {
     Layout::vertical([Constraint::Min(0), Constraint::Length(files)]).areas(area)
 }
 
-pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
+/// `told` means that the fleet beside it already says what the session is doing.
+pub fn draw(frame: &mut Frame, area: Rect, app: &App, told: bool) {
+    let block = ruled(app.theme(), heading(app.theme(), "DETAILS", false), false);
+    draw_in(frame, area, app, block, Some(told));
+}
+
+/// `told` is `None` when there is no fleet beside it, only itself.
+fn draw_in(frame: &mut Frame, area: Rect, app: &App, block: Block, told: Option<bool>) {
     let theme = app.theme();
     let [about, files] = split(area, app);
-    let block = pane(theme, heading(theme, "DETAILS", false), false);
     frame.render_widget(block, about);
     let inner = padded(about);
     let lines = match app.fleet().selected_row() {
-        Some(row) => describe(app, &row, inner.width.into()),
+        Some(row) => describe(app, &row, inner.width.into(), told),
         None => vec![Line::styled(
             "Select a session to see what it is doing.",
             theme.faint(),
         )],
     };
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
-    draw_files(frame, files, app);
+    draw_files(frame, files, app, told.is_none());
 }
 
 /// The same, by itself, for terminals too narrow to have it on screen.
 pub fn draw_alone(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(ratatui::widgets::Clear, area);
-    let ground = ratatui::widgets::Block::new().style(app.theme().base());
-    frame.render_widget(ground, area);
-    draw(frame, area, app);
+    frame.render_widget(Block::new().style(app.theme().base()), area);
+    let block = pane(app.theme(), heading(app.theme(), "DETAILS", false), false);
+    draw_in(frame, area, app, block, None);
 }
 
 pub fn hit(area: Rect, app: &App, place: Position) -> Option<usize> {
@@ -58,38 +64,51 @@ pub fn hit(area: Rect, app: &App, place: Position) -> Option<usize> {
     (n < app.changes()?.files.len()).then_some(n)
 }
 
-fn describe<'a>(app: &App, row: &Row<'a>, width: usize) -> Vec<Line<'a>> {
+fn describe<'a>(app: &App, row: &Row<'a>, width: usize, told: Option<bool>) -> Vec<Line<'a>> {
     let theme = app.theme();
-    let mut lines = vec![Line::from(vec![
-        Span::styled(clip(row.label, width.saturating_sub(10)), theme.strong()),
-        Span::raw("  "),
-        Span::styled(row.agent, theme.agent(row.agent)),
-    ])];
+    let mut lines = Vec::new();
+    // Its screen is right beside this, under its name.
+    if told.is_none() {
+        lines.push(Line::from(vec![
+            Span::styled(clip(row.label, width.saturating_sub(10)), theme.strong()),
+            Span::raw("  "),
+            Span::styled(row.agent, theme.agent(row.agent)),
+        ]));
+    }
     if let Some(cwd) = row.cwd {
         lines.push(Line::styled(
             clip_path(&home_relative(cwd), width),
-            theme.faint(),
+            theme.text(),
         ));
     }
     lines.push(Line::default());
 
+    let before = lines.len();
     let (state, style) = match row.standing {
         Standing::NeedsYou => (summary(row), theme.alert()),
         _ if row.observed => (summary(row), theme.text()),
         _ => (row.state.clone(), theme.faint()),
     };
-    // Long enough for a question, but not for an essay.
-    lines.push(Line::styled(clip(&state, width * 4), style));
+    if told != Some(true) {
+        // Long enough for a question, but not for an essay.
+        lines.push(Line::styled(clip(&state, width * 4), style));
+    }
     if row.place == "elsewhere" {
         lines.push(Line::styled(
             "only its own terminal can show it",
             theme.faint(),
         ));
     }
-    lines.push(Line::default());
+    if lines.len() > before {
+        lines.push(Line::default());
+    }
 
     let Some(activity) = row.activity else {
-        lines.push(Line::styled("No transcript recognised yet.", theme.faint()));
+        let why = match &*row.state {
+            "ready" => "Nothing asked yet.",
+            _ => "No transcript recognised.",
+        };
+        lines.push(Line::styled(why, theme.faint()));
         return lines;
     };
     let label = |name: &str| Span::styled(fit(name, LABEL), theme.faint());
@@ -130,7 +149,7 @@ fn describe<'a>(app: &App, row: &Row<'a>, width: usize) -> Vec<Line<'a>> {
     if hours.iter().any(|h| *h > 0) {
         lines.push(Line::from(vec![
             label("24 hours"),
-            Span::styled(sparkline(&hours), theme.accent()),
+            Span::styled(sparkline(&hours), theme.faint()),
         ]));
     }
 
@@ -145,7 +164,7 @@ fn describe<'a>(app: &App, row: &Row<'a>, width: usize) -> Vec<Line<'a>> {
             lines.push(Line::from(vec![
                 label(if i == 0 { "tools" } else { "" }),
                 Span::styled(format!("{} ", fit(short, name)), theme.text()),
-                Span::styled(meter(n, most, bar).0, theme.accent()),
+                Span::styled(meter(n, most, bar).0, theme.faint()),
                 Span::styled(format!(" {n}"), theme.faint()),
             ]));
         }
@@ -177,31 +196,33 @@ fn gauge<'a>(theme: &Theme, label: Span<'a>, percent: u64, room: usize) -> Line<
     let style = if percent >= 90 {
         theme.bad()
     } else {
-        theme.accent()
+        theme.text()
     };
     Line::from(vec![
         label,
         Span::styled(full, style),
         Span::styled(rest, theme.line()),
-        Span::styled(
-            format!(" {percent}%"),
-            if percent >= 90 {
-                theme.bad()
-            } else {
-                theme.text()
-            },
-        ),
+        Span::styled(format!(" {percent}%"), style),
     ])
 }
 
-fn draw_files(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_files(frame: &mut Frame, area: Rect, app: &App, boxed: bool) {
     let theme = app.theme();
-    let mut block = pane(theme, heading(theme, "CHANGED FILES", false), false);
+    let name = heading(theme, "CHANGED FILES", false);
+    let mut block = if boxed {
+        pane(theme, name, false)
+    } else {
+        ruled(theme, name, false)
+    };
     let inner = padded(area);
     let lines = match app.changes() {
         None => vec![Line::styled("Looking…", theme.faint())],
         Some(changes) => {
-            block = block.title(branch(theme, changes, 16).right_aligned());
+            let mut branch = branch(theme, changes, 16);
+            if !boxed {
+                branch.push_span(Span::styled("─", theme.line()));
+            }
+            block = block.title(branch.right_aligned());
             let room = usize::from(inner.height);
             let mut lines: Vec<Line> = changes
                 .files
@@ -272,7 +293,7 @@ pub fn file_line<'a>(app: &App, all: &Changes, file: &'a FileChange, width: usiz
     let gap = " ".repeat(room.saturating_sub(unicode_width::UnicodeWidthStr::width(&*path)));
     Line::from(vec![
         Span::styled(format!("{} ", file.status), style),
-        Span::styled(if own { "◆ " } else { "  " }, theme.accent()),
+        Span::styled(if own { "◆ " } else { "  " }, theme.strong()),
         Span::styled(path, if own { theme.strong() } else { theme.text() }),
         Span::raw(gap),
         Span::styled(added, theme.good()),

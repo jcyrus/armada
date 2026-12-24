@@ -6,15 +6,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use unicode_width::UnicodeWidthStr;
 
-use super::layout::{inside, scrolled_to};
+use super::layout::{inside, padded, scrolled_to};
 use super::text::{clip, fit};
-use super::{Hit, heading, mark, pane, summary};
+use super::{Hit, heading, mark, ruled, summary};
 use crate::app::{App, Mode};
 use crate::fleet::{Row, Selection, Standing};
 use crate::palette::Command;
 
-/// What starts a session when clicked. It sits in the border, where it takes no
-/// room from the list.
+/// What starts a session when clicked. It sits on the last row, below the list.
 const NEW: &str = " + new session ";
 
 fn new_at(area: Rect, app: &App) -> Option<Rect> {
@@ -36,10 +35,35 @@ enum Entry<'a> {
     Gap,
 }
 
+/// Whether every row can have two lines.
+fn is_roomy(rows: &[Row], height: usize) -> bool {
+    let groups = rows.chunk_by(|a, b| a.filed == b.filed).count();
+    rows.len() * 2 + groups * 2 <= height + 1
+}
+
+/// Columns for what a row is doing, beside where it is.
+fn summary_room(width: usize, place: &str) -> usize {
+    width.saturating_sub(5 + place.width())
+}
+
+/// Where a session is, unless that goes without saying.
+fn place_of<'a>(row: &Row<'a>) -> &'a str {
+    match row.place {
+        "armada" => "",
+        place => place,
+    }
+}
+
+/// Whether the list says all there is to say of what this session is doing.
+pub fn tells_all(area: Rect, app: &App, row: &Row) -> bool {
+    let inner = inside(area);
+    let room = summary_room(inner.width.into(), place_of(row));
+    is_roomy(&app.fleet().rows(), inner.height.into()) && summary(row).width() <= room
+}
+
 /// Lay the rows out, on two lines each if they all fit that way.
 fn entries<'a>(rows: &'a [Row<'a>], height: usize) -> Vec<Entry<'a>> {
-    let groups = rows.chunk_by(|a, b| a.filed == b.filed).count();
-    let roomy = rows.len() * 2 + groups * 2 <= height + 1;
+    let roomy = is_roomy(rows, height);
     let mut entries = Vec::new();
     for group in rows.chunk_by(|a, b| a.filed == b.filed) {
         if roomy && !entries.is_empty() {
@@ -68,7 +92,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     let fleet = app.fleet();
     let filtering = matches!(app.mode(), Mode::Filter);
-    let mut name = heading(theme, "FLEET", !matches!(app.mode(), Mode::Focus(_)));
+    let lit = !app.is_typing();
+    let mut name = heading(theme, "FLEET", lit);
     if filtering || !fleet.filter().is_empty() {
         name.push_span(Span::styled(format!("/{}", fleet.filter()), theme.strong()));
         name.push_span(Span::styled(
@@ -76,13 +101,14 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             theme.accent(),
         ));
     }
-    let mut block = pane(theme, name, !matches!(app.mode(), Mode::Focus(_)));
-    if new_at(area, app).is_some() {
+    let block = ruled(theme, name, lit);
+    if let Some(at) = new_at(area, app) {
         let key = app.keys().hint(&Command::New);
-        block = block.title_bottom(Line::from(vec![
+        let new = Line::from(vec![
             Span::styled(NEW, theme.strong()),
             Span::styled(format!("{key} "), theme.accent()),
-        ]));
+        ]);
+        frame.render_widget(new, at);
     }
     let inner = inside(area);
     frame.render_widget(block, area);
@@ -104,7 +130,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             vec![Line::styled("Nothing matches.", theme.faint())]
         };
         let message = Paragraph::new(message).wrap(Wrap { trim: true });
-        return frame.render_widget(message, inner);
+        return frame.render_widget(message, padded(area));
     }
 
     let height = usize::from(inner.height);
@@ -128,7 +154,7 @@ fn line<'a>(app: &App, entry: &Entry<'a>, width: usize) -> Line<'a> {
         Entry::Heading(standing, n) => {
             let (name, style) = match standing {
                 Standing::NeedsYou => ("NEEDS YOU", theme.alert()),
-                Standing::Working => ("WORKING", theme.accent()),
+                Standing::Working => ("WORKING", theme.text()),
                 Standing::Idle => ("IDLE", theme.faint()),
                 Standing::Ended => ("ENDED", theme.faint()),
             };
@@ -162,11 +188,8 @@ fn line<'a>(app: &App, entry: &Entry<'a>, width: usize) -> Line<'a> {
         }
         Entry::Summary(row) => {
             let chosen = selected(row);
-            let place = match row.place {
-                "armada" => "",
-                place => place,
-            };
-            let room = width.saturating_sub(5 + place.width());
+            let place = place_of(row);
+            let room = summary_room(width, place);
             let line = Line::from(vec![
                 Span::styled(if chosen { "▌  " } else { "   " }, theme.accent()),
                 Span::styled(

@@ -1,4 +1,4 @@
- ARMADA    5 agents   ● 1 needs you   1 working                           12:00
+ ARMADA    ● 1 needs you   1 working   5 agents     40.0k tokens written in 24h
 ╭ src/ui/mod.rs  1 of 3 ───────────────────────────────────────────────────────╮
 │ diff --git a/x b/x                                                           │
 │ @@ -1 +1,2 @@                                                                │

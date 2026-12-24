@@ -1,48 +1,48 @@
- ARMADA    5 agents   ● 1 needs you   1 working     ················▄····▁█▆  40.0k tokens written in 24h   12:00
-╭ FLEET ─────────────────────────╮╭ ● reef · claude ─────────────────────────────────────────────────────────────╮
-│ NEEDS YOU 1                    ││red plain blue ground                                                         │
-│▌● reef                  claude ││May I run this?                                                               │
-│▌  wants to use Bash: car… tmux ││>                                                                             │
-│                                ││                                                                              │
-│ WORKING 1                      ││                                                                              │
-│ ⠋ harbour                codex ││                                                                              │
-│   Bash: pnpm build        tmux ││                                                                              │
-│                                ││                                                                              │
-│ IDLE 3                         ││                                                                              │
-│ ○ lagoon                   agy ││                                                                              │
-│   no recent status        tmux ││                                                                              │
-│ ○ a-name-that-is-far-t… claude ││                                                                              │
-│   no recent status   elsewhere ││                                                                              │
-│ ○ 潮汐                   codex ││                                                                              │
-│   no recent status        tmux ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-│                                ││                                                                              │
-╰ + new session n ───────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
-╭ TIMELINE ──────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ 12:00  now ● reef                   claude  wants to use Bash: cargo test                                      │
-│ 11:57   3m ⚠ harbour                codex   force-push: git push --force                                       │
-│ 11:48  12m ✓ lagoon                 agy     All 12 tests pass.                                                 │
-│ 10:59   1h + harbour                codex   started                                                            │
-│                                                                                                                │
-╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- ⏎ type   z zoom   n new   g needs you   ? help   q quit   w wall   f files   t timeline   / filter   ^P find
+ ARMADA    ● 1 needs you   1 working   5 agents             ················▄····▁█▆  40.0k tokens written in 24h
+─ FLEET ──────────────────────────╭ ● reef · claude ─────────────────────────────────────────────────────────────╮
+  NEEDS YOU 1                     │red plain blue ground                                                         │
+ ▌● reef                  claude  │May I run this?                                                               │
+ ▌  wants to use Bash: car… tmux  │>                                                                             │
+                                  │                                                                              │
+  WORKING 1                       │                                                                              │
+  ◐ harbour                codex  │                                                                              │
+    Bash: pnpm build        tmux  │                                                                              │
+                                  │                                                                              │
+  IDLE 3                          │                                                                              │
+  ○ lagoon                   agy  │                                                                              │
+    no recent status        tmux  │                                                                              │
+  ○ a-name-that-is-far-t… claude  │                                                                              │
+    no recent status   elsewhere  │                                                                              │
+  ○ 潮汐                   codex  │                                                                              │
+    no recent status        tmux  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+                                  │                                                                              │
+  + new session n                 ╰──────────────────────────────────────────────────────────────────────────────╯
+─ TIMELINE ───────────────────────────────────────────────────────────────────────────────────────────────────────
+    now ● reef                   claude  wants to use Bash: cargo test
+     3m ⚠ harbour                codex   force-push: git push --force
+    12m ✓ lagoon                 agy     All 12 tests pass.
+     1h + harbour                codex   started
+
+
+ ⏎ type   z zoom   n new   g needs you   ? help   q quit   w wall   f files   s shell   t timeline   / filter

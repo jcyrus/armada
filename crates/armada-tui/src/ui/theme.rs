@@ -1,5 +1,9 @@
 //! Colours: a night sea, lit by a few instruments.
 //!
+//! The sea itself is the terminal's own background, so that Armada's panes and
+//! the agents' screens are one surface. Where that is unknown, or too light for
+//! these colours, it is navy.
+//!
 //! Amber is kept for one thing, a session that needs you, so that it can be
 //! seen from across the room.
 
@@ -19,9 +23,30 @@ pub enum Depth {
 pub struct Theme {
     depth: Depth,
     colours: Colours,
+    /// The terminal's own background, once it has said.
+    ground: Option<Rgb>,
+    /// The colours in use: those asked for, fitted to the ground.
+    shown: [Rgb; COLOURS.len()],
+    /// Whether the ground is left to the terminal.
+    bare: bool,
 }
 
-type Rgb = (u8, u8, u8);
+pub type Rgb = (u8, u8, u8);
+
+/// Words on a block of colour.
+const INK: Rgb = (0x08, 0x12, 0x1f);
+
+/// What has to be legible on what is selected, besides on the ground.
+const WORDS: [usize; 9] = [FOAM, MIST, TEAL, AMBER, KELP, FLARE, CLAUDE, CODEX, AGY];
+
+/// The least contrast that is comfortable to read.
+const LEGIBLE: f64 = 4.5;
+
+/// Grounds lighter than this need dark words, which these are not.
+const DARK: f64 = 0.1;
+
+/// What `config.toml` calls the terminal's own background.
+const TERMINAL: &str = "terminal";
 
 // Which colour is which, in `COLOURS`.
 const ABYSS: usize = 0;
@@ -56,11 +81,18 @@ const COLOURS: [(&str, Rgb); 13] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Colours([Rgb; COLOURS.len()]);
+pub struct Colours {
+    rgb: [Rgb; COLOURS.len()],
+    /// Whether to use the terminal's own background, where it suits.
+    terminal: bool,
+}
 
 impl Default for Colours {
     fn default() -> Self {
-        Self(COLOURS.map(|(_, rgb)| rgb))
+        Self {
+            rgb: COLOURS.map(|(_, rgb)| rgb),
+            terminal: true,
+        }
     }
 }
 
@@ -73,7 +105,13 @@ impl Colours {
                 .iter()
                 .position(|(known, _)| known == name)
                 .ok_or_else(|| format!("no colour is called \"{name}\""))?;
-            colours.0[slot] = hex(value)
+            if slot == ABYSS {
+                colours.terminal = value == TERMINAL;
+                if colours.terminal {
+                    continue;
+                }
+            }
+            colours.rgb[slot] = hex(value)
                 .ok_or_else(|| format!("{name}: \"{value}\" is not a colour like \"#3fd0c4\""))?;
         }
         Ok(colours)
@@ -90,16 +128,88 @@ fn hex(text: &str) -> Option<Rgb> {
     Some((r, g, b))
 }
 
+/// How light a colour looks, from 0 to 1.
+fn light((r, g, b): Rgb) -> f64 {
+    let c = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * c(r) + 0.7152 * c(g) + 0.0722 * c(b)
+}
+
+fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `from`, this many hundredths of the way to `to`.
+fn blend(from: Rgb, to: Rgb, percent: u16) -> Rgb {
+    let mix =
+        |a: u8, b: u8| ((u16::from(a) * (100 - percent) + u16::from(b) * percent + 50) / 100) as u8;
+    (mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2))
+}
+
+/// `colour`, lightened no more than it takes to be read on `ground`.
+fn legible(colour: Rgb, ground: Rgb) -> Rgb {
+    (0..=100)
+        .step_by(4)
+        .map(|percent| blend(colour, (255, 255, 255), percent))
+        .find(|c| contrast(*c, ground) >= LEGIBLE)
+        .unwrap_or((255, 255, 255))
+}
+
 impl Theme {
     pub fn new(depth: Depth) -> Self {
+        let colours = Colours::default();
         Self {
             depth,
-            colours: Colours::default(),
+            colours,
+            ground: None,
+            shown: colours.rgb,
+            bare: false,
         }
     }
 
     pub fn coloured(self, colours: Colours) -> Self {
-        Self { colours, ..self }
+        Self { colours, ..self }.fitted()
+    }
+
+    /// Now that the terminal has said what its background is.
+    pub fn on(self, ground: Rgb) -> Self {
+        Self {
+            ground: Some(ground),
+            ..self
+        }
+        .fitted()
+    }
+
+    /// Work out the colours to use. One that was chosen is left as it is.
+    fn fitted(mut self) -> Self {
+        self.shown = self.colours.rgb;
+        let ground = self.ground.filter(|g| light(*g) < DARK);
+        let Some(ground) = ground.filter(|_| self.colours.terminal) else {
+            self.bare = false;
+            return self;
+        };
+        self.bare = true;
+        self.shown[ABYSS] = ground;
+        let usual = |slot: usize| self.colours.rgb[slot] == COLOURS[slot].1;
+        for (slot, percent) in [(SHELF, 18), (LINE, 42)] {
+            if usual(slot) {
+                self.shown[slot] = blend(ground, COLOURS[HAZE].1, percent);
+            }
+        }
+        for slot in WORDS.into_iter().filter(|s| usual(*s)) {
+            self.shown[slot] = legible(self.shown[slot], self.shown[SHELF]);
+        }
+        if usual(HAZE) {
+            self.shown[HAZE] = legible(self.shown[HAZE], ground);
+        }
+        self
     }
 
     /// What the terminal says it can do, unless colour was declined altogether.
@@ -109,7 +219,13 @@ impl Theme {
     }
 
     fn colour(&self, slot: usize) -> Color {
-        let rgb = self.colours.0[slot];
+        if slot == ABYSS && self.bare {
+            return Color::Reset;
+        }
+        self.at_depth(self.shown[slot])
+    }
+
+    fn at_depth(&self, rgb: Rgb) -> Color {
         match self.depth {
             Depth::True => Color::Rgb(rgb.0, rgb.1, rgb.2),
             Depth::Indexed => Color::Indexed(nearest(rgb)),
@@ -179,7 +295,7 @@ impl Theme {
         let style = Style::new().add_modifier(Modifier::BOLD);
         match self.depth {
             Depth::None => style.add_modifier(Modifier::REVERSED),
-            _ => style.fg(self.colour(ABYSS)).bg(self.colour(TEAL)),
+            _ => style.fg(self.at_depth(INK)).bg(self.colour(TEAL)),
         }
     }
 
@@ -254,24 +370,52 @@ mod tests {
         }
     }
 
+    fn assert_legible(theme: &Theme) {
+        let of = |slot: usize| theme.shown[slot];
+        for word in WORDS {
+            assert!(contrast(of(word), of(ABYSS)) >= LEGIBLE);
+            assert!(contrast(of(word), of(SHELF)) >= LEGIBLE);
+        }
+        assert!(contrast(of(HAZE), of(ABYSS)) >= LEGIBLE, "still text");
+    }
+
     #[test]
     fn text_can_be_read_against_its_background() {
-        let light = |(r, g, b): Rgb| {
-            let c = |v: u8| {
-                let v = f64::from(v) / 255.0;
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * c(r) + 0.7152 * c(g) + 0.0722 * c(b)
-        };
-        let contrast =
-            |a: usize, b: usize| (light(COLOURS[a].1) + 0.05) / (light(COLOURS[b].1) + 0.05);
-        for fg in [FOAM, MIST, TEAL, AMBER, KELP, FLARE, CLAUDE, CODEX, AGY] {
-            assert!(contrast(fg, ABYSS) >= 4.5 && contrast(fg, SHELF) >= 4.5);
+        let theme = Theme::new(Depth::True);
+        assert_legible(&theme);
+        for ground in [
+            (0, 0, 0),
+            (0x2e, 0x2e, 0x38),
+            (0x1e, 0x1e, 0x2e),
+            (80, 80, 80),
+        ] {
+            let theme = theme.on(ground);
+            assert_eq!(theme.base().bg, Some(Color::Reset), "{ground:?}");
+            assert_legible(&theme);
         }
-        assert!(contrast(HAZE, ABYSS) >= 4.5, "faint, but still text");
+    }
+
+    #[test]
+    fn navy_is_for_when_the_terminals_ground_will_not_do() {
+        let navy = Theme::new(Depth::True);
+        assert_eq!(navy.base().bg, Some(Color::Rgb(0x08, 0x12, 0x1f)));
+        assert_eq!(navy.on((250, 250, 245)).base(), navy.base());
+
+        let chosen = |value: &str| {
+            let changes = [("background".to_string(), value.to_string())].into();
+            navy.on((0, 0, 0))
+                .coloured(Colours::with(&changes).unwrap())
+        };
+        assert_eq!(chosen("#08121f").base(), navy.base());
+        assert_eq!(chosen("terminal").base().bg, Some(Color::Reset));
+    }
+
+    #[test]
+    fn a_chosen_colour_is_not_adjusted() {
+        let changes = [("faint".to_string(), "#333333".to_string())].into();
+        let theme = Theme::new(Depth::True)
+            .on((0x2e, 0x2e, 0x38))
+            .coloured(Colours::with(&changes).unwrap());
+        assert_eq!(theme.faint().fg, Some(Color::Rgb(0x33, 0x33, 0x33)));
     }
 }

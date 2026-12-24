@@ -20,14 +20,15 @@ use crate::clock::Clock;
 use crate::config::Loaded;
 use crate::fleet::{Change, Fleet, Selection, Standing};
 use crate::hooks::{HookEvent, HookServer};
-use crate::input::{Input, Key, KeyDecoder, Mouse, MouseAction, Stdin, read_stdin};
+use crate::input::{ASK_BACKGROUND, Input, Key, KeyDecoder, Mouse, MouseAction, Stdin, read_stdin};
 use crate::ledger::Ledger;
 use crate::locate::Place;
-use crate::marked::{Marked, Stage};
+use crate::marked::{Marked, Source, Stage};
 use crate::notify::{self, News, Notifier};
 use crate::palette::{self, Command, Keys, Palette};
 use crate::recent;
 use crate::repo::{Changes, FileChange, Repo, RepoEvent, Watch};
+use crate::shell::{self, Shell};
 use crate::spawn::{Outcome, SpawnPrompt};
 use crate::survey::{Finding, Survey};
 use crate::terminal::{Tui, set_mouse};
@@ -57,6 +58,11 @@ const ENDING: Duration = Duration::from_secs(8);
 
 /// How long a lone ESC may be the start of a longer sequence.
 const ESCAPE_WAIT: Duration = Duration::from_millis(50);
+
+/// How long the first frame waits for the terminal to say what its background
+/// is, so as not to change colour, and how long an answer is looked out for.
+const ANSWER_WAIT: Duration = Duration::from_millis(100);
+const ANSWER_LIMIT: Duration = Duration::from_secs(2);
 
 /// How often things that age on screen, such as uptimes, are redrawn, and how
 /// often the settings and the hook socket are looked at.
@@ -114,6 +120,8 @@ pub enum Mode {
     Confirm(Confirm),
     /// Typing into this session.
     Focus(Selection),
+    /// Typing into the operator's own shell.
+    Shell,
     /// Typing what the fleet is to be narrowed down to.
     Filter,
     /// Finding a session or command by name.
@@ -146,8 +154,9 @@ pub enum Confirm {
     Kill(Selection),
     /// Stop a session that somebody started elsewhere.
     End(Box<Ending>),
-    /// Stop everything Armada started, and quit.
-    StopAll,
+    /// Stop everything Armada started, and quit. The shell is part of that, if
+    /// there is one.
+    StopAll { shell: bool },
     /// Quit, which ends sessions that run directly under the cockpit.
     Quit,
     /// Dismiss a session, and remove the worktree made for it.
@@ -179,8 +188,14 @@ pub struct App {
     waker: Sender<Wake>,
     /// Whether an [`Wake::Output`] is already on its way.
     output_pending: Arc<AtomicBool>,
+    /// Called when any terminal has output, from a thread of its own.
+    on_output: Arc<dyn Fn() + Send + Sync>,
+    /// The operator's own shell, once opened from here.
+    shell: Option<Shell>,
     survey: Option<Survey>,
     decoder: KeyDecoder,
+    /// When the terminal was asked for its background, until it answers.
+    asked: Option<Instant>,
     should_quit: bool,
     status: Option<String>,
     config: Loaded,
@@ -264,19 +279,24 @@ impl App {
         let mut fleet = Fleet::new(preview_geometry(terminal_size), server);
         let output_pending = Arc::new(AtomicBool::new(false));
         let (pending, tx) = (Arc::clone(&output_pending), waker.clone());
-        fleet.on_output(move || {
+        let on_output: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             if !pending.swap(true, Ordering::AcqRel) {
                 let _ = tx.send(Wake::Output);
             }
         });
+        let notify = Arc::clone(&on_output);
+        fleet.on_output(move || notify());
         Self {
             fleet,
             mode: Mode::Fleet,
             wakes,
             waker,
             output_pending,
+            on_output,
+            shell: None,
             survey: None,
             decoder: KeyDecoder::new(),
+            asked: None,
             should_quit: false,
             status: None,
             config: Loaded::defaults(),
@@ -329,6 +349,11 @@ impl App {
     #[cfg(test)]
     pub fn ask(&mut self, prompt: SpawnPrompt) {
         self.mode = Mode::Spawn(Box::new(prompt));
+    }
+
+    #[cfg(test)]
+    pub fn set_shell(&mut self, shell: Shell) {
+        self.shell = Some(shell);
     }
 
     #[cfg(test)]
@@ -410,6 +435,32 @@ impl App {
         picture.map(|(_, grid)| grid.clone()).or(live)
     }
 
+    /// The shell's screen and how far back that is, once it has been opened.
+    pub fn shell_screen(&self) -> Option<(SharedGrid, usize)> {
+        let shell = self.shell.as_ref()?;
+        let past = shell.past().and_then(|wanted| {
+            let picture = self.pictures.iter().find(|(t, _)| t.same_pane(&wanted));
+            picture.map(|(_, grid)| grid.clone())
+        });
+        Some((past.unwrap_or_else(|| shell.grid.clone()), shell.back))
+    }
+
+    /// Whether the shell has the timeline's place.
+    pub fn shell_in_strip(&self) -> bool {
+        self.shell.as_ref().is_some_and(|s| s.visible) && layout::shell_strip(self.area()).is_some()
+    }
+
+    /// Whether the keyboard is in a terminal.
+    pub fn is_typing(&self) -> bool {
+        matches!(self.mode, Mode::Focus(_) | Mode::Shell)
+    }
+
+    /// How much of what is running would end if the cockpit did.
+    pub fn bound_to_cockpit(&self) -> usize {
+        let shell = self.shell.as_ref().is_some_and(Shell::is_bound);
+        self.fleet.bound_to_cockpit() + usize::from(shell)
+    }
+
     /// Whether a session's pane has gone since it was found.
     pub fn pane_lost(&self, key: &Selection) -> bool {
         let target = self.lens_target(key);
@@ -450,7 +501,9 @@ impl App {
         } else {
             self.fleet.selection().cloned().into_iter().collect()
         };
-        shown.iter().filter_map(|k| self.lens_target(k)).collect()
+        let shell = self.shell.as_ref().and_then(Shell::past);
+        let sessions = shown.iter().filter_map(|k| self.lens_target(k));
+        sessions.chain(shell).collect()
     }
 
     fn area(&self) -> Rect {
@@ -511,6 +564,7 @@ impl App {
     pub fn run(mut self, terminal: &mut Tui) -> io::Result<()> {
         let tx = self.waker.clone();
         read_stdin(move |s| drop(tx.send(Wake::Stdin(s))))?;
+        self.ask_background()?;
 
         let mut last_frame: Option<Instant> = None;
         let mut last_second = Instant::now();
@@ -518,7 +572,14 @@ impl App {
         let mut dirty = true;
 
         while !self.should_quit {
-            let wait = if dirty {
+            let held = self
+                .asked
+                .filter(|_| last_frame.is_none())
+                .map(|at| ANSWER_WAIT.saturating_sub(at.elapsed()))
+                .filter(|left| !left.is_zero());
+            let wait = if let Some(left) = held {
+                left
+            } else if dirty {
                 last_frame.map_or(Duration::ZERO, |t| MIN_FRAME.saturating_sub(t.elapsed()))
             } else if self.decoder.is_pending() {
                 ESCAPE_WAIT
@@ -554,6 +615,10 @@ impl App {
                     dirty = true;
                 }
             }
+            if self.asked.is_some_and(|at| at.elapsed() > ANSWER_LIMIT) {
+                self.asked = None;
+                self.decoder.await_answer(false);
+            }
             if last_second.elapsed() >= SECOND {
                 last_second = Instant::now();
                 self.reload_rules();
@@ -565,12 +630,24 @@ impl App {
 
             self.follow_selection();
 
-            if dirty && last_frame.is_none_or(|t| t.elapsed() >= MIN_FRAME) {
+            let held =
+                last_frame.is_none() && self.asked.is_some_and(|at| at.elapsed() < ANSWER_WAIT);
+            if dirty && !held && last_frame.is_none_or(|t| t.elapsed() >= MIN_FRAME) {
                 self.draw(terminal)?;
                 last_frame = Some(Instant::now());
                 dirty = false;
             }
         }
+        Ok(())
+    }
+
+    /// Ask the terminal for its background. It answers on stdin, if at all.
+    fn ask_background(&mut self) -> io::Result<()> {
+        let mut stdout = io::stdout();
+        stdout.write_all(ASK_BACKGROUND)?;
+        stdout.flush()?;
+        self.decoder.await_answer(true);
+        self.asked = Some(Instant::now());
         Ok(())
     }
 
@@ -588,7 +665,25 @@ impl App {
             self.maybe_notify(&change);
             self.note(|line| line.record(change, now));
         }
-        changed | self.check_marked()
+        changed | self.check_shell() | self.check_marked()
+    }
+
+    /// Notice what the shell has written, and that it has ended. Returns whether
+    /// that shows.
+    fn check_shell(&mut self) -> bool {
+        let shown = self.shell_in_strip() || matches!(self.mode, Mode::Shell);
+        let Some(shell) = &mut self.shell else {
+            return false;
+        };
+        if !shell.has_ended() {
+            return shell.has_news() && shown;
+        }
+        if matches!(self.mode, Mode::Shell) {
+            self.step_out();
+        }
+        self.shell = None;
+        self.status = Some("the shell has ended".into());
+        true
     }
 
     /// Forget marked text that is not on screen any more. Returns whether it was.
@@ -596,14 +691,22 @@ impl App {
         let Some(marked) = &self.marked else {
             return false;
         };
-        let holds = self.fleet.selection() == Some(&marked.key)
-            && self.screen(&marked.key).is_some_and(|grid| {
-                marked.stage != Stage::Copied || grid.read(|live| marked.holds(live))
-            });
+        let holds = self.grid_of(&marked.source).is_some_and(|grid| {
+            marked.stage != Stage::Copied || grid.read(|live| marked.holds(live))
+        });
         if !holds {
             self.marked = None;
         }
         !holds
+    }
+
+    /// The screen of the shell, or of a session while that is selected.
+    fn grid_of(&self, source: &Source) -> Option<SharedGrid> {
+        match source {
+            Source::Session(key) if self.fleet.selection() == Some(key) => self.screen(key),
+            Source::Session(_) => None,
+            Source::Shell => self.shell_screen().map(|(grid, _)| grid),
+        }
     }
 
     /// Add to the timeline, without what somebody is reading moving under them.
@@ -719,6 +822,12 @@ impl App {
                 grid,
                 oldest,
             } => {
+                if let Some(shell) = &mut self.shell
+                    && oldest
+                    && shell.past().is_some_and(|t| t.same_pane(&target))
+                {
+                    shell.back = shell.back.min(target.back);
+                }
                 let selected = self.fleet.selection().and_then(|k| self.lens_target(k));
                 let current = selected.is_some_and(|t| t.same_pane(&target));
                 if oldest && current && target.back < self.back {
@@ -745,7 +854,9 @@ impl App {
                 self.last_interaction = Instant::now();
                 self.on_input(&bytes);
                 // Whatever it has said, you are looking at it.
-                self.fleet.saw_selected();
+                if !(self.zoomed && matches!(self.mode, Mode::Shell)) {
+                    self.fleet.saw_selected();
+                }
             }
             // Nobody can reach us any more. Agents on the tmux server carry on;
             // any running directly under the cockpit end with it, which is
@@ -811,11 +922,18 @@ impl App {
 
     /// Handle one keystroke, in whichever mode the one before it left us.
     pub fn on_event(&mut self, event: &Input) {
-        if let Key::Mouse(mouse) = event.key {
-            return self.on_mouse(mouse);
+        match event.key {
+            Key::Mouse(mouse) => return self.on_mouse(mouse),
+            Key::Background(r, g, b) => {
+                self.asked = None;
+                self.decoder.await_answer(false);
+                self.theme = self.theme.on((r, g, b));
+                return;
+            }
+            _ => {}
         }
         self.marked = None;
-        if !matches!(self.mode, Mode::Focus(_)) {
+        if !self.is_typing() {
             return self.on_key(&event.key);
         }
         match &event.key {
@@ -826,11 +944,16 @@ impl App {
             Key::ShiftPageUp => self.scroll_page(true),
             Key::ShiftPageDown => self.scroll_page(false),
             _ => {
-                // Typing is about the live screen, so return to it.
-                self.back = 0;
                 // Read by now, and it would hide the keys that lead out.
                 self.status = None;
-                self.type_into_selected(event);
+                // Typing is about the live screen, so return to it.
+                if let (Mode::Shell, Some(shell)) = (&self.mode, &mut self.shell) {
+                    shell.back = 0;
+                    shell.write(&event.bytes);
+                } else {
+                    self.back = 0;
+                    self.type_into_selected(event);
+                }
             }
         }
     }
@@ -852,10 +975,32 @@ impl App {
         }
     }
 
-    /// Scroll the selected session by half a screen.
+    /// Scroll by half a screen: the shell while typing into it, or else the
+    /// selected session.
     fn scroll_page(&mut self, up: bool) {
-        let half = (self.view().rows / 2).max(1) as isize;
-        self.scroll(if up { half } else { -half });
+        let shell = matches!(self.mode, Mode::Shell);
+        let view = if shell {
+            self.shell_view()
+        } else {
+            self.view()
+        };
+        let half = (view.rows / 2).max(1) as isize;
+        let lines = if up { half } else { -half };
+        if shell {
+            self.scroll_shell(lines);
+        } else {
+            self.scroll(lines);
+        }
+    }
+
+    fn scroll_shell(&mut self, lines: isize) {
+        let Some(shell) = &mut self.shell else { return };
+        if shell.is_bound() {
+            self.status = Some("scrolling back needs tmux".into());
+            return;
+        }
+        self.marked = None;
+        shell.back = shell.back.saturating_add_signed(lines);
     }
 
     /// Scroll the selected session back by this many lines, or forward.
@@ -874,6 +1019,63 @@ impl App {
         let (cols, rows) = self.terminal_size;
         let (cols, rows) = layout::screen_size(cols, rows, self.zoomed);
         Geometry::new(cols, rows)
+    }
+
+    /// The space the shell's screen is drawn in.
+    fn shell_view(&self) -> Geometry {
+        let (cols, rows) = self.terminal_size;
+        let zoomed = self.zoomed && matches!(self.mode, Mode::Shell);
+        let (cols, rows) = layout::shell_size(cols, rows, zoomed);
+        Geometry::new(cols, rows)
+    }
+
+    fn fit_shell(&mut self) {
+        let view = self.shell_view();
+        if let Some(shell) = &mut self.shell {
+            shell.resize(view);
+        }
+    }
+
+    /// Type into the shell, starting it if there is none.
+    fn open_shell(&mut self, zoomed: bool) {
+        let zoomed = zoomed || layout::shell_strip(self.area()).is_none();
+        if self.shell.is_none() {
+            let row = self.fleet.selected_row();
+            let here = row.and_then(|r| r.cwd).filter(|cwd| cwd.is_dir());
+            let cwd = match here {
+                Some(cwd) => cwd.to_path_buf(),
+                None => std::env::current_dir().unwrap_or_else(|_| "/".into()),
+            };
+            let (cols, rows) = self.terminal_size;
+            let (cols, rows) = layout::shell_size(cols, rows, zoomed);
+            let notify = Arc::clone(&self.on_output);
+            let server = self.fleet.server().cloned();
+            let opened = Shell::open(server, &cwd, Geometry::new(cols, rows), move || notify());
+            match opened {
+                Ok(shell) => self.shell = Some(shell),
+                Err(e) => {
+                    self.status = Some(format!("no shell started: {e}"));
+                    return;
+                }
+            }
+        }
+        if let Some(shell) = &mut self.shell {
+            // On the whole screen it leaves the timeline where it is.
+            shell.visible |= !zoomed;
+        }
+        self.mode = Mode::Shell;
+        self.zoomed = zoomed;
+        self.fit_shell();
+    }
+
+    fn hide_shell(&mut self) {
+        match &mut self.shell {
+            Some(shell) if shell.visible => {
+                shell.visible = false;
+                shell.back = 0;
+            }
+            _ => self.status = Some("the shell is not on screen".into()),
+        }
     }
 
     /// Take the hook socket back once the cockpit that took it has exited.
@@ -961,6 +1163,11 @@ impl App {
             return;
         };
         if let Some(external) = self.fleet.selected_external()
+            && external.place == Place::Shell
+        {
+            return self.open_shell(zoomed);
+        }
+        if let Some(external) = self.fleet.selected_external()
             && !matches!(external.place, Place::Pane(_))
         {
             self.status = Some(format!(
@@ -975,12 +1182,20 @@ impl App {
         self.fit_selected();
     }
 
+    /// Stop typing, into a session or the shell.
     fn step_out(&mut self) {
-        self.mode = Mode::Fleet;
-        self.back = 0;
-        if self.zoomed {
-            self.zoomed = false;
-            self.fit_selected();
+        let from = std::mem::replace(&mut self.mode, Mode::Fleet);
+        let zoomed = std::mem::take(&mut self.zoomed);
+        if matches!(from, Mode::Shell) {
+            if let Some(shell) = &mut self.shell {
+                shell.back = 0;
+            }
+            self.fit_shell();
+        } else {
+            self.back = 0;
+            if zoomed {
+                self.fit_selected();
+            }
         }
     }
 
@@ -988,6 +1203,12 @@ impl App {
     fn switch(&mut self) {
         let here = self.fleet.selection().cloned();
         let asks = self.fleet.selected_row().map(|r| r.standing) == Some(Standing::NeedsYou);
+        // From the shell, the selected session is as good a place as any.
+        if asks && matches!(self.mode, Mode::Shell) {
+            let zoomed = self.zoomed;
+            self.step_out();
+            return self.focus(zoomed);
+        }
         if self.fleet.count(Standing::NeedsYou) == usize::from(asks) {
             self.status = Some("nothing else is waiting on you".into());
             return;
@@ -1049,7 +1270,7 @@ impl App {
     }
 
     fn quit(&mut self) {
-        if self.fleet.bound_to_cockpit() > 0 {
+        if self.bound_to_cockpit() > 0 {
             self.mode = Mode::Confirm(Confirm::Quit);
         } else {
             self.should_quit = true;
@@ -1085,8 +1306,11 @@ impl App {
                     self.status = Some(format!("stopped {}", label.unwrap_or_default()));
                 }
             }
-            Confirm::StopAll => {
+            Confirm::StopAll { shell } => {
                 self.fleet.stop_all();
+                if let Some(server) = self.fleet.server().filter(|_| shell) {
+                    let _ = server.kill(shell::NAME);
+                }
                 self.should_quit = true;
             }
             Confirm::Quit => self.should_quit = true,
@@ -1197,7 +1421,7 @@ impl App {
                 }
             }
             // Handled before decoding got this far.
-            Mode::Focus(_) => {}
+            Mode::Focus(_) | Mode::Shell => {}
             Mode::Filter => self.on_filter_key(key),
             Mode::Palette(palette) => match palette.on_key(key) {
                 palette::Outcome::Pending => {}
@@ -1414,8 +1638,11 @@ impl App {
         match command {
             Command::Quit => self.quit(),
             Command::StopAll => {
-                if self.fleet.running() > 0 {
-                    self.mode = Mode::Confirm(Confirm::StopAll);
+                // Another cockpit may have started it.
+                let shell =
+                    self.shell.is_some() || self.fleet.server().is_some_and(shell::is_running);
+                if self.fleet.running() > 0 || shell {
+                    self.mode = Mode::Confirm(Confirm::StopAll { shell });
                 } else {
                     self.should_quit = true;
                 }
@@ -1471,6 +1698,9 @@ impl App {
             }
             Command::Type => self.focus(false),
             Command::Zoom => self.focus(true),
+            Command::Shell => self.open_shell(false),
+            Command::HideShell => self.hide_shell(),
+            Command::ZoomShell => self.open_shell(true),
             Command::ScrollUp => self.scroll_page(true),
             Command::ScrollDown => self.scroll_page(false),
             Command::Wall => self.wall = !self.wall,
@@ -1574,6 +1804,7 @@ impl App {
         if step != 0 {
             return match hit {
                 Hit::Terminal => self.scroll(-step * NOTCH),
+                Hit::Shell => self.scroll_shell(-step * NOTCH),
                 Hit::Diff => self.scroll_diff(step * NOTCH),
                 Hit::File(_) if matches!(self.mode, Mode::Files(_)) => self.step_file(step),
                 Hit::Event(_) if matches!(self.mode, Mode::Timeline(_)) => {
@@ -1588,8 +1819,8 @@ impl App {
         match hit {
             Hit::Session(key) => {
                 let again = self.fleet.selection() == Some(&key);
-                let typing = matches!(self.mode, Mode::Focus(_));
-                if typing && !again {
+                let typing = self.is_typing();
+                if matches!(self.mode, Mode::Shell) || typing && !again {
                     self.step_out();
                 }
                 self.fleet.select(&key);
@@ -1597,15 +1828,20 @@ impl App {
                     self.focus(false);
                 }
             }
-            Hit::Terminal => self.press(place),
+            Hit::Terminal => {
+                if let Some(key) = self.fleet.selection().cloned() {
+                    self.press(Source::Session(key), place);
+                }
+            }
+            Hit::Shell => self.press(Source::Shell, place),
             Hit::New => {
-                if matches!(self.mode, Mode::Focus(_)) {
+                if self.is_typing() {
                     self.step_out();
                 }
                 self.ask_what_to_start(None);
             }
             Hit::Event(i) => {
-                if matches!(self.mode, Mode::Focus(_)) {
+                if self.is_typing() {
                     self.step_out();
                 }
                 self.go_to_event(i);
@@ -1617,7 +1853,7 @@ impl App {
                 self.step_file(i as isize - files.selected as isize);
             }
             Hit::File(i) => {
-                if matches!(self.mode, Mode::Focus(_)) {
+                if self.is_typing() {
                     self.step_out();
                 }
                 self.open_files(i);
@@ -1626,28 +1862,38 @@ impl App {
         }
     }
 
-    /// The button went down on the selected session's screen. Whether that is a
-    /// click or the start of marking text shows when it moves or comes up.
-    fn press(&mut self, place: Position) {
-        let area = ui::screen_area(self, self.area()).filter(|a| a.contains(place));
-        let key = self.fleet.selection().cloned();
-        let grid = key.as_ref().and_then(|key| self.screen(key));
-        let (Some(area), Some(key), Some(grid)) = (area, key, grid) else {
-            return self.click_terminal();
+    /// The button went down on a terminal's screen. Whether that is a click or
+    /// the start of marking text shows when it moves or comes up.
+    fn press(&mut self, source: Source, place: Position) {
+        let area = ui::screen_area(self, self.area(), &source).filter(|a| a.contains(place));
+        let (Some(area), Some(grid)) = (area, self.grid_of(&source)) else {
+            return self.click_terminal(&source);
         };
         let screen = grid.read(|screen| screen.clone());
         let at = ui::cell_at(&screen, area, place);
-        self.marked = Some(Marked::new(key, screen, at));
+        self.marked = Some(Marked::new(source, screen, at));
     }
 
-    fn click_terminal(&mut self) {
-        if !matches!(self.mode, Mode::Focus(_)) {
-            self.focus(false);
+    fn click_terminal(&mut self, source: &Source) {
+        let there = match source {
+            Source::Session(_) => matches!(self.mode, Mode::Focus(_)),
+            Source::Shell => matches!(self.mode, Mode::Shell),
+        };
+        if there {
+            return;
+        }
+        if self.is_typing() {
+            self.step_out();
+        }
+        match source {
+            Source::Session(_) => self.focus(false),
+            Source::Shell => self.open_shell(false),
         }
     }
 
     fn on_drag(&mut self, place: Position) {
-        let area = ui::screen_area(self, self.area());
+        let source = self.marked.as_ref().map(|m| &m.source);
+        let area = source.and_then(|s| ui::screen_area(self, self.area(), s));
         if let (Some(area), Some(marked)) = (area, &mut self.marked)
             && marked.stage != Stage::Copied
         {
@@ -1663,8 +1909,9 @@ impl App {
                 self.copy();
             }
             Some(marked) if marked.stage == Stage::Pressed => {
+                let source = marked.source.clone();
                 self.marked = None;
-                self.click_terminal();
+                self.click_terminal(&source);
             }
             _ => {}
         }
@@ -1689,9 +1936,13 @@ impl App {
         if matches!(self.mode, Mode::Focus(_)) && layout::areas(self.area()).terminal.is_none() {
             self.zoomed = true;
         }
-        if self.zoomed {
+        if matches!(self.mode, Mode::Shell) && layout::shell_strip(self.area()).is_none() {
+            self.zoomed = true;
+        }
+        if self.zoomed && !matches!(self.mode, Mode::Shell) {
             self.fit_selected();
         }
+        self.fit_shell();
         // Not `Terminal::resize`: it calls `clear`, which queries the cursor
         // position and waits for the reply on stdin — which our own reader
         // owns. See `force_repaint`.

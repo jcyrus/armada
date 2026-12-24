@@ -1,0 +1,48 @@
+ ARMADA   shell                                                                   ● 1 needs you  ^\ next  ^] back
+~/reef % git status --short
+ M src/ui/mod.rs
+~/reef %
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

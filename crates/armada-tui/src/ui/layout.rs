@@ -82,6 +82,16 @@ pub fn inside(pane: Rect) -> Rect {
     pane.inner(ratatui::layout::Margin::new(1, 1))
 }
 
+/// The space under a rule: what [`inside`] gives, and the row below, as there is
+/// no border there.
+pub fn strip_inside(strip: Rect) -> Rect {
+    let inner = inside(strip);
+    Rect {
+        height: strip.height.saturating_sub(1),
+        ..inner
+    }
+}
+
 /// The same, a column in from either side, for words rather than a screen.
 pub fn padded(pane: Rect) -> Rect {
     pane.inner(ratatui::layout::Margin::new(2, 1))
@@ -97,6 +107,24 @@ pub fn screen_size(cols: u16, rows: u16, zoomed: bool) -> (u16, u16) {
             (inner.width, inner.height)
         }
         // All but the bar at the top.
+        _ => (cols, rows.saturating_sub(1)),
+    };
+    (size.0.max(2), size.1.max(2))
+}
+
+/// Where the shell is drawn in the timeline's place, if there is room for that.
+/// Otherwise it is only ever on the whole screen.
+pub fn shell_strip(area: Rect) -> Option<Rect> {
+    areas(area).timeline.filter(|_| area.width >= TWO_PANES)
+}
+
+/// Columns and rows the shell has, in the timeline's place or `zoomed`.
+pub fn shell_size(cols: u16, rows: u16, zoomed: bool) -> (u16, u16) {
+    let size = match shell_strip(Rect::new(0, 0, cols, rows)) {
+        Some(strip) if !zoomed => {
+            let inner = strip_inside(strip);
+            (inner.width, inner.height)
+        }
         _ => (cols, rows.saturating_sub(1)),
     };
     (size.0.max(2), size.1.max(2))
@@ -147,12 +175,17 @@ mod tests {
                 for zoomed in [false, true] {
                     let (c, r) = screen_size(cols, rows, zoomed);
                     assert!(c >= 2 && r >= 2, "{cols}x{rows} gave {c}x{r}");
+                    let (c, r) = shell_size(cols, rows, zoomed);
+                    assert!(c >= 2 && r >= 2, "{cols}x{rows} gave {c}x{r}");
                 }
             }
         }
         assert_eq!(screen_size(114, 48, true), (114, 47));
         assert_eq!(screen_size(114, 48, false), (78, 37));
         assert_eq!(screen_size(80, 24, false), (80, 23));
+        assert_eq!(shell_size(114, 48, false), (112, 6));
+        assert_eq!(shell_size(114, 48, true), (114, 47));
+        assert_eq!(shell_size(80, 48, false), (80, 47));
     }
 
     #[test]

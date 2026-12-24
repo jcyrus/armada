@@ -1,6 +1,6 @@
- ARMADA    5 agents   ● 1 needs you   1 working                           12:00
-╭ FLEET ───────────────────────────────────────────────────────────────────────╮
-│ NEEDS YOU 1                                                                  │
+ ARMADA    ● 1 needs you   1 working   5 agents     40.0k tokens written in 24h
+─ FLEET ────────────────────────────────────────────────────────────────────────
+  NEEDS YOU 1
 ╭ START A SESSION ─────────────────────────────────────────────────────────────╮
 │ with  claude   codex   agy   zsh  [ ] continue last session                  │
 │ run  claude                                                                  │
@@ -15,10 +15,10 @@
 │                                                                              │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-╰ + new session n ─────────────────────────────────────────────────────────────╯
+
+
+
+
+
+  + new session n
  type to filter   ⏎ start   Esc cancel   ↑↓ directory   ←→ agent

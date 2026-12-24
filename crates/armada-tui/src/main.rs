@@ -27,6 +27,7 @@ mod repo;
 mod risk;
 #[cfg(target_os = "macos")]
 mod sender;
+mod shell;
 mod spawn;
 mod survey;
 mod terminal;
@@ -80,6 +81,10 @@ KEYS, unless config.toml says otherwise:
               Ctrl-\\ goes on to the next session waiting on you
     z         the same, with the whole screen
     PgUp/PgDn scroll back (with Shift while typing into a session)
+    s         type into a shell of your own, in the timeline's place; it keeps
+              running when Armada quits
+    S         put the shell away, for the timeline
+    Z         the shell on the whole screen
     g         jump to the next session waiting on you
     w         watch every terminal at once
     f         changed files in the selected session's repository, with diffs
@@ -92,7 +97,7 @@ KEYS, unless config.toml says otherwise:
     d         dismiss a finished session from the list; asks whether to remove
               its worktree, if no work would be lost
     q, ^C     quit; sessions keep running
-    Q         stop every session Armada started, and quit
+    Q         stop every session Armada started, and the shell, and quit
 
 MOUSE:
     click to select, click a terminal to type into it, wheel to scroll,

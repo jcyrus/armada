@@ -1,24 +1,24 @@
- ARMADA    5 agents   ● 1 needs you   1 working                           12:00
-╭ FLEET ───────────────────────────────────────────────────────────────────────╮
-│ NEEDS YOU 1                                                                  │
-│▌● reef                                                                claude │
-│▌  wants to use Bash: cargo test --workspace --all-features -- --nocapt… tmux │
-│                                                                              │
-│ WORKING 1                                                                    │
-│ ⠋ harbour                                                              codex │
-│   Bash: pnpm build                                                      tmux │
-│                                                                              │
-│ IDLE 3                                                                       │
-│ ○ lagoon                                                                 agy │
-│   no recent status                                                      tmux │
-│ ○ a-name-that-is-far-too-long-for-the-list                            claude │
-│   no recent status                                                 elsewhere │
-│ ○ 潮汐                                                                 codex │
-│   no recent status                                                      tmux │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-╰ + new session n ─────────────────────────────────────────────────────────────╯
+ ARMADA    ● 1 needs you   1 working   5 agents     40.0k tokens written in 24h
+─ FLEET ────────────────────────────────────────────────────────────────────────
+  NEEDS YOU 1
+ ▌● reef                                                                claude
+ ▌  wants to use Bash: cargo test --workspace --all-features -- --nocapt… tmux
+
+  WORKING 1
+  ◐ harbour                                                              codex
+    Bash: pnpm build                                                      tmux
+
+  IDLE 3
+  ○ lagoon                                                                 agy
+    no recent status                                                      tmux
+  ○ a-name-that-is-far-too-long-for-the-list                            claude
+    no recent status                                                 elsewhere
+  ○ 潮汐                                                                 codex
+    no recent status                                                      tmux
+
+
+
+
+
+  + new session n
  ⏎ type   z zoom   n new   g needs you   ? help   q quit   w wall   f files

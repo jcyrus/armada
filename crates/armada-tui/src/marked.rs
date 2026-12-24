@@ -15,9 +15,15 @@ pub enum Stage {
     Copied,
 }
 
+/// Whose screen something is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Session(Selection),
+    Shell,
+}
+
 pub struct Marked {
-    /// Whose screen it is.
-    pub key: Selection,
+    pub source: Source,
     /// The screen as it was when the button went down. It is what is shown
     /// while dragging, so that output cannot move the text meanwhile.
     pub screen: Screen,
@@ -27,9 +33,9 @@ pub struct Marked {
 }
 
 impl Marked {
-    pub fn new(key: Selection, screen: Screen, at: Cell) -> Self {
+    pub fn new(source: Source, screen: Screen, at: Cell) -> Self {
         Self {
-            key,
+            source,
             screen,
             stage: Stage::Pressed,
             from: at,
@@ -88,7 +94,7 @@ mod tests {
         let grid = SharedGrid::with_scrollback(Geometry::new(10, 4), 0);
         grid.sink_bytes(output.as_bytes());
         let screen = grid.read(Screen::clone);
-        let mut marked = Marked::new(Selection::Discovered("x".into()), screen, from);
+        let mut marked = Marked::new(Source::Shell, screen, from);
         marked.drag(to);
         marked
     }

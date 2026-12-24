@@ -24,6 +24,7 @@ use crate::hooks::HookEvent;
 use crate::input::KeyDecoder;
 use crate::locate::Place;
 use crate::repo::{Changes, FileChange, RepoEvent};
+use crate::shell::Shell;
 use crate::spawn::SpawnPrompt;
 use crate::timeline::{Entry, Kind};
 use crate::worktree::Spent;
@@ -167,6 +168,7 @@ fn staged(size: (u16, u16)) -> App {
             "codex",
             "force-push: git push --force",
         ),
+        (1, Kind::Working, "harbour", "codex", "working"),
         (
             0,
             Kind::Asked,
@@ -287,6 +289,66 @@ fn every_other_screen() {
     matches("dismiss", &app, USUAL);
 }
 
+/// Give it a shell, with something in it.
+fn with_shell(mut app: App) -> App {
+    let grid = SharedGrid::with_scrollback(Geometry::new(80, 6), 0);
+    grid.sink_bytes(b"~/reef % git status --short\r\n M src/ui/mod.rs\r\n~/reef % ");
+    app.set_shell(Shell::staged(grid));
+    app
+}
+
+#[test]
+fn the_shell_takes_the_timelines_place_and_gives_it_back() {
+    let mut app = with_shell(staged(USUAL));
+    keys(&mut app, b"s");
+    assert!(matches!(app.mode(), Mode::Shell) && !app.zoomed());
+    matches("shell", &app, USUAL);
+    // What is typed is the shell's, whatever it means to the cockpit.
+    keys(&mut app, b"q");
+    assert!(matches!(app.mode(), Mode::Shell));
+
+    keys(&mut app, b"\x1d");
+    let shown = text(&drawn(&app, USUAL));
+    assert!(matches!(app.mode(), Mode::Fleet) && shown.contains("git status"));
+    keys(&mut app, b"S");
+    let shown = text(&drawn(&app, USUAL));
+    assert!(shown.contains("TIMELINE") && !shown.contains("SHELL"));
+
+    // The whole screen, from which the way back leads to the timeline.
+    keys(&mut app, b"Z");
+    assert!(app.zoomed());
+    matches("shell-zoomed", &app, USUAL);
+    keys(&mut app, b"\x1d");
+    assert!(!app.zoomed() && text(&drawn(&app, USUAL)).contains("TIMELINE"));
+
+    // From the shell, on to whoever needs you.
+    keys(&mut app, b"js\x1c");
+    assert_eq!(app.fleet().selected_row().unwrap().label, "reef");
+    assert!(matches!(app.mode(), Mode::Focus(_)));
+
+    // Where there is no strip, there is only the whole screen.
+    let mut app = with_shell(staged(SMALL));
+    keys(&mut app, b"s");
+    assert!(app.zoomed());
+    drawn(&app, SMALL);
+}
+
+#[test]
+fn the_mouse_works_in_the_shell_too() {
+    let mut app = with_shell(staged(USUAL));
+    // "status" is on the first row of the strip, which starts on row 41.
+    keys(&mut app, b"\x1b[<0;15;42M\x1b[<32;20;42M\x1b[<0;20;42m");
+    assert_eq!(app.marked().unwrap().text(), "status");
+    assert!(matches!(app.mode(), Mode::Fleet), "that was no click");
+    keys(&mut app, b"\x1b[<0;16;42M\x1b[<0;16;42m");
+    assert!(matches!(app.mode(), Mode::Shell));
+    // A click on the agent moves the keyboard there, and back again.
+    keys(&mut app, b"\x1b[<0;60;20M\x1b[<0;60;20m");
+    assert!(matches!(app.mode(), Mode::Focus(_)));
+    keys(&mut app, b"\x1b[<0;16;43M\x1b[<0;16;43m");
+    assert!(matches!(app.mode(), Mode::Shell));
+}
+
 #[test]
 fn nothing_breaks_however_small_the_screen() {
     for cols in [0, 1, 2, 7, 30, 90, 180] {
@@ -304,8 +366,10 @@ fn nothing_breaks_however_small_the_screen() {
                 b"\r",
                 b"z",
                 b"x",
+                b"s",
+                b"Z",
             ] {
-                let mut app = staged((cols, rows));
+                let mut app = with_shell(staged((cols, rows)));
                 keys(&mut app, typed);
                 drawn(&app, (cols, rows));
                 super::hit(
@@ -377,6 +441,10 @@ fn what_is_clicked_is_what_is_drawn_there() {
     assert_eq!(selected(&app), "harbour");
     click(&mut app, "wants to use Bash", Position::new(0, 38));
     assert_eq!(selected(&app), "reef", "by its line in the timeline");
+    // Past an event that is only listed in the whole timeline.
+    click(&mut app, "All 12 tests", Position::new(0, 38));
+    assert_eq!(selected(&app), "lagoon");
+    keys(&mut app, b"g");
 
     click(&mut app, "src/old.rs", Position::new(180, 1));
     assert!(matches!(app.mode(), Mode::Files(f) if f.selected == 1));
@@ -545,6 +613,7 @@ fn typing_goes_on_in_the_next_session_that_needs_you() {
 /// The sessions in the README's pictures: nobody's real ones.
 fn showcase(size: (u16, u16)) -> App {
     let mut app = App::alone(size, Some(Server::users()));
+    app.set_theme(Theme::new(Depth::True).on(GROUND));
     app.stopped_at = Some(noon());
     let sessions = [
         ("claude", "tide-tables"),
@@ -680,15 +749,19 @@ fn showcase(size: (u16, u16)) -> App {
     app
 }
 
+/// The background of the terminal in the pictures.
+const GROUND: (u8, u8, u8) = (0x0b, 0x0f, 0x14);
+
 /// A screen as a picture. Every run of text is held to its own columns, so that
 /// it lines up whatever font it is shown in.
 fn svg(buffer: &Buffer) -> String {
     use std::fmt::Write;
     use unicode_width::UnicodeWidthStr;
 
-    const GROUND: &str = "#0b0f14";
+    let (r, g, b) = GROUND;
+    let bare: &str = &format!("#{r:02x}{g:02x}{b:02x}");
     const INK: &str = "#c9d4df";
-    let colour = |c: Color, other: &'static str| match c {
+    let colour = |c: Color, other: &str| match c {
         Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
         Color::Indexed(i) => {
             const ANSI: [&str; 8] = [
@@ -717,11 +790,11 @@ fn svg(buffer: &Buffer) -> String {
                 x += cell.symbol().width().max(1) as u16;
             }
             let (left, wide) = (start * 8, (x - start) * 8);
-            let (mut ink, mut ground) = (colour(style.0, INK), colour(style.1, GROUND));
+            let (mut ink, mut ground) = (colour(style.0, INK), colour(style.1, bare));
             if style.2.contains(Modifier::REVERSED) {
                 std::mem::swap(&mut ink, &mut ground);
             }
-            if ground != GROUND {
+            if ground != bare {
                 let top = y * 17;
                 writeln!(
                     grounds,
@@ -754,7 +827,7 @@ fn svg(buffer: &Buffer) -> String {
     let (w, h) = (w * 8, h * 17);
     format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" font-family="ui-monospace,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="13.3" shape-rendering="crispEdges" xml:space="preserve">
-<rect width="{w}" height="{h}" fill="{GROUND}"/>
+<rect width="{w}" height="{h}" fill="{bare}"/>
 {grounds}{runs}</svg>
 "#
     )

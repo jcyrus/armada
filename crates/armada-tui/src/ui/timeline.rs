@@ -5,20 +5,28 @@ use ratatui::layout::{Position, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::layout::{inside, scrolled_to};
+use super::layout::{scrolled_to, strip_inside};
 use super::text::{clip, fit};
-use super::{Hit, ago, heading, pane};
+use super::{Hit, ago, heading, ruled};
 use crate::app::App;
 use crate::timeline::{Entry, Kind};
 
-/// Latest first. With `selected`, the whole of it, to move around in.
+/// What is listed, latest first, each with its place among all events. Beside
+/// the fleet, which says who is working, that is no news.
+fn listed(app: &App, whole: bool) -> Vec<(usize, &Entry)> {
+    let all = app.timeline().latest().enumerate();
+    all.filter(|(_, entry)| whole || entry.kind != Kind::Working)
+        .collect()
+}
+
+/// The latest of it. With `selected`, the whole of it, to move around in.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App, selected: Option<usize>) {
     let theme = app.theme();
     let lit = selected.is_some();
-    frame.render_widget(pane(theme, heading(theme, "TIMELINE", lit), lit), area);
-    let inner = inside(area);
-    let timeline = app.timeline();
-    if timeline.len() == 0 {
+    frame.render_widget(ruled(theme, heading(theme, "TIMELINE", lit), lit), area);
+    let inner = strip_inside(area);
+    let listed = listed(app, lit);
+    if listed.is_empty() {
         let line = Line::styled(
             " When an agent asks, finishes, starts or stops, it is noted here.",
             theme.faint(),
@@ -26,24 +34,24 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, selected: Option<usize>) {
         return frame.render_widget(line, inner);
     }
     let height = usize::from(inner.height);
-    let top = scrolled_to(selected.unwrap_or(0), timeline.len(), height);
-    let lines: Vec<Line> = timeline
-        .latest()
-        .enumerate()
+    let top = scrolled_to(selected.unwrap_or(0), listed.len(), height);
+    let lines: Vec<Line> = listed
+        .into_iter()
         .skip(top)
         .take(height)
-        .map(|(i, entry)| line(app, entry, inner.width.into(), selected == Some(i)))
+        .map(|(i, entry)| line(app, entry, inner.width.into(), selected.map(|s| s == i)))
         .collect();
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn line<'a>(app: &App, entry: &'a Entry, width: usize, chosen: bool) -> Line<'a> {
+/// One event. `chosen` is `None` where none can be, and there is less room.
+fn line<'a>(app: &App, entry: &'a Entry, width: usize, chosen: Option<bool>) -> Line<'a> {
     let theme = app.theme();
     let (mark, style) = match entry.kind {
         Kind::Asked => ("●", theme.alert()),
         Kind::Finished => ("✓", theme.good()),
-        Kind::Working => ("▸", theme.accent()),
-        Kind::Began => ("+", theme.accent()),
+        Kind::Working => ("▸", theme.faint()),
+        Kind::Began => ("+", theme.text()),
         Kind::Interrupted => ("■", theme.faint()),
         Kind::Risky => ("⚠", theme.bad()),
         Kind::Ended => ("×", theme.faint()),
@@ -54,10 +62,15 @@ fn line<'a>(app: &App, entry: &'a Entry, width: usize, chosen: bool) -> Line<'a>
         _ => theme.text(),
     };
     let name = (width / 5).clamp(10, 28);
-    let room = width.saturating_sub(name + 25);
+    let time = match chosen {
+        Some(_) => app.clock().time(entry.at),
+        None => String::new(),
+    };
+    let chosen = chosen == Some(true);
+    let room = width.saturating_sub(name + 20 + time.len());
     let line = Line::from(vec![
         Span::styled(if chosen { "▌" } else { " " }, theme.accent()),
-        Span::styled(app.clock().time(entry.at), theme.text()),
+        Span::styled(time, theme.text()),
         Span::styled(format!(" {:>4} ", ago(app, entry.at)), theme.faint()),
         Span::styled(format!("{mark} "), style),
         Span::styled(format!("{} ", fit(&entry.label, name)), theme.strong()),
@@ -75,9 +88,9 @@ fn line<'a>(app: &App, entry: &'a Entry, width: usize, chosen: bool) -> Line<'a>
 }
 
 pub fn hit(area: Rect, app: &App, selected: Option<usize>, place: Position) -> Option<Hit> {
-    let inner = inside(area);
+    let inner = strip_inside(area);
     let row = usize::from(inner.contains(place).then(|| place.y - inner.y)?);
-    let n = app.timeline().len();
-    let top = scrolled_to(selected.unwrap_or(0), n, inner.height.into());
-    (top + row < n).then_some(Hit::Event(top + row))
+    let listed = listed(app, selected.is_some());
+    let top = scrolled_to(selected.unwrap_or(0), listed.len(), inner.height.into());
+    listed.get(top + row).map(|(i, _)| Hit::Event(*i))
 }

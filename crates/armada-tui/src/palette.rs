@@ -17,6 +17,10 @@ pub enum Command {
     Zoom,
     ScrollUp,
     ScrollDown,
+    /// Type into the operator's own shell.
+    Shell,
+    HideShell,
+    ZoomShell,
     Wall,
     Files,
     Details,
@@ -76,6 +80,21 @@ pub const ACTIONS: &[Action] = &[
         "",
         "zoom it to the whole screen",
         Command::Zoom,
+    ),
+    action("shell", "s", "", "type into your shell", Command::Shell),
+    action(
+        "hide-shell",
+        "S",
+        "",
+        "put the shell away",
+        Command::HideShell,
+    ),
+    action(
+        "zoom-shell",
+        "Z",
+        "",
+        "your shell on the whole screen",
+        Command::ZoomShell,
     ),
     action(
         "needs-you",
