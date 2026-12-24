@@ -317,9 +317,12 @@ fn write(path: &Path, root: &Value) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-fn hook_binary_path() -> std::io::Result<PathBuf> {
+/// The hook shim, which lives beside the cockpit binary.
+pub fn hook_binary_path() -> std::io::Result<PathBuf> {
     let exe = std::env::current_exe()?;
-    let binary = exe.with_file_name("armada-hook");
+    let binary = lasting(&exe)
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| exe.with_file_name("armada-hook"));
     if !binary.is_file() {
         return Err(std::io::Error::other(format!(
             "armada-hook not found next to {}; build it with `cargo build`",
@@ -327,6 +330,17 @@ fn hook_binary_path() -> std::io::Result<PathBuf> {
         )));
     }
     Ok(binary)
+}
+
+/// Where Homebrew keeps the shim of whichever version is installed.
+///
+/// On Linux a program sees itself in the directory of its version, which the
+/// next upgrade removes. Agents keep the path they were given for good.
+fn lasting(exe: &Path) -> Option<PathBuf> {
+    let cellar = exe.ancestors().find(|dir| dir.ends_with("Cellar"))?;
+    let formula = exe.strip_prefix(cellar).ok()?.components().next()?;
+    let current = cellar.parent()?.join("opt").join(formula);
+    Some(current.join("bin/armada-hook"))
 }
 
 /// Single-quote a path for the shell that agents run hook commands through.
@@ -352,6 +366,17 @@ mod tests {
                 json!({"model": "opus", "hooks": {"PreToolUse": [theirs()], "SessionStart": [theirs()]}})
             }
         }
+    }
+
+    #[test]
+    fn hooks_name_a_path_that_outlives_a_homebrew_upgrade() {
+        let brew = "/home/linuxbrew/.linuxbrew";
+        assert_eq!(
+            lasting(Path::new(&format!("{brew}/Cellar/armada/0.1.0/bin/armada"))),
+            Some(format!("{brew}/opt/armada/bin/armada-hook").into())
+        );
+        assert_eq!(lasting(Path::new("/opt/homebrew/bin/armada")), None);
+        assert_eq!(lasting(Path::new("/x/target/release/armada")), None);
     }
 
     #[test]
