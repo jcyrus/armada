@@ -38,7 +38,7 @@ impl Rollouts {
             .ok()?;
         let record: Value = serde_json::from_str(&first).ok()?;
         let meta = record.get("payload")?;
-        if meta.get("thread_source").and_then(Value::as_str) == Some("subagent") {
+        if is_helper(meta) {
             return None;
         }
         Some(Thread {
@@ -48,6 +48,15 @@ impl Rollouts {
             created: created(id)?,
         })
     }
+}
+
+/// Whether Codex opened a thread for itself: a subagent, or the reviewer that
+/// answers permission requests when they are not put to the user. No terminal
+/// shows one, yet it is newer than the thread that one does show.
+fn is_helper(meta: &Value) -> bool {
+    let started_by = meta.get("thread_source").and_then(Value::as_str);
+    matches!(started_by, Some("subagent" | "guardian_review"))
+        || meta.pointer("/source/subagent").is_some()
 }
 
 impl Format for Rollouts {
@@ -204,6 +213,27 @@ fn created(id: &str) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn threads_codex_opens_for_itself_are_not_sessions() {
+        for (meta, helper) in [
+            (r#"{"source":"cli","thread_source":"user"}"#, false),
+            (r#"{"source":"vscode","thread_source":"user"}"#, false),
+            (r#"{"source":"cli"}"#, false),
+            (r#"{"thread_source":"subagent"}"#, true),
+            (
+                r#"{"source":{"subagent":{"other":"guardian"}},"thread_source":"guardian_review"}"#,
+                true,
+            ),
+            (
+                r#"{"source":{"subagent":{"other":"new"}},"thread_source":"new"}"#,
+                true,
+            ),
+        ] {
+            let meta = serde_json::from_str(meta).unwrap();
+            assert_eq!(is_helper(&meta), helper, "{meta}");
+        }
+    }
 
     #[test]
     fn only_a_time_based_id_gives_a_time() {
