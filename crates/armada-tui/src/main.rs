@@ -23,6 +23,8 @@ mod recent;
 mod redact;
 mod repo;
 mod risk;
+#[cfg(target_os = "macos")]
+mod sender;
 mod spawn;
 mod survey;
 mod terminal;
@@ -58,6 +60,9 @@ COMMANDS:
     config init     write ~/.armada/config.toml so you can edit it: project
                     directories, default agent, notifications, keys, colours
     config path     print where that file would live
+
+    notify          send a test notification; macOS asks you to allow them the
+                    first time
 
 OPTIONS:
     -h, --help      Show this help
@@ -109,6 +114,10 @@ fn main() -> ExitCode {
 
     if args.first().map(String::as_str) == Some("config") {
         return run_config(&args[1..]);
+    }
+
+    if args.first().map(String::as_str) == Some("notify") {
+        return run_notify();
     }
 
     // Otherwise the cockpit takes no positional arguments; vessels are started
@@ -251,6 +260,33 @@ fn run_config(args: &[String]) -> ExitCode {
         Some(other) => {
             eprintln!("armada config: unknown action: {other}");
             eprintln!("expected: init, path");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `armada notify`: find out now, not when an agent is waiting, whether
+/// notifications arrive.
+fn run_notify() -> ExitCode {
+    let message = notify::Message {
+        title: "Armada".into(),
+        subtitle: "notifications work".into(),
+        body: "This is how you hear that an agent needs you or has finished.".into(),
+    };
+    match notify::deliver(&message) {
+        Ok(()) => {
+            println!("sent a test notification");
+            if cfg!(target_os = "macos") {
+                println!(
+                    "The first time, macOS asks whether to allow Armada instead of showing it:"
+                );
+                println!("choose Allow, then run this again. If nothing appears at all, look in");
+                println!("System Settings > Notifications, and check that no Focus is on.");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("armada notify: {e}");
             ExitCode::FAILURE
         }
     }

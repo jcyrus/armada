@@ -104,19 +104,40 @@ impl Notifier {
 /// Fire-and-forget by design: a notification that is late, dropped, or
 /// unsupported matters far less than a cockpit that stutters, and there is
 /// nothing the user could do about it.
-pub fn send(message: &Message) {
-    let mut command = command(message);
-    command
+pub fn send(message: Message) {
+    std::thread::spawn(move || deliver(&message));
+}
+
+/// The same, waiting to hear whether it could be handed over. That it is shown
+/// is up to the system's settings.
+pub fn deliver(message: &Message) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        use crate::sender;
+
+        let lines = [&message.title, &message.subtitle, &message.body].map(String::as_str);
+        let dir = std::path::Path::new(&home).join(".armada");
+        if sender::app(&dir)
+            .and_then(|app| sender::show(&app, lines))
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    let status = command(message)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Ok(mut child) = command.spawn() {
-        // Waited for, or each would stay behind as a zombie.
-        std::thread::spawn(move || child.wait());
+        .stderr(Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(status.to_string()))
     }
 }
 
-/// The text is passed as arguments, never as part of the script.
+/// For when Armada's own app cannot be made. The text is passed as arguments,
+/// never as part of the script.
 #[cfg(target_os = "macos")]
 fn command(message: &Message) -> Command {
     let mut command = Command::new("osascript");
