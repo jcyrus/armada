@@ -29,6 +29,7 @@ pub enum Command {
     Palette,
     Stop,
     Dismiss,
+    DismissEnded,
     Mouse,
     Help,
     Quit,
@@ -156,6 +157,13 @@ pub const ACTIONS: &[Action] = &[
         "",
         "dismiss a finished session",
         Command::Dismiss,
+    ),
+    action(
+        "dismiss-ended",
+        "D",
+        "",
+        "dismiss every finished session",
+        Command::DismissEnded,
     ),
     action(
         "mouse",

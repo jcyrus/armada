@@ -38,6 +38,7 @@ start sessions of its own, and it finds the ones you started elsewhere.
 | `s` `S` `Z` | type into your shell, put it away, or have it on the whole screen |
 | `/`, `Ctrl-P` | filter the fleet, or find any session or command |
 | `n` `N` `x` | start a session, start another in the same directory, stop one |
+| `d` `D` | take a finished session off the list, or all of them |
 | `?` | all the keys |
 
 The mouse works too: click to select, click a terminal to type into it, and use the wheel to scroll.

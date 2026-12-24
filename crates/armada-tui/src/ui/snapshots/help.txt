@@ -26,12 +26,12 @@
              │ PgDn   scroll forward                      no file, as it cannot be opened           │            │
              │ x      stop the selected session                                                     │            │
              │ d      dismiss a finished session                                                    │            │
+             │ D      dismiss every finished session                                                │            │
              │ m      mouse on or off in Armada                                                     │            │
              │ ?      help                                                                          │            │
              │ q      quit, leaving agents running                                                  │            │
              │ Q      stop every agent and quit                                                     │            │
              ╰──────────────────────────────────────────────────────────────────────────────────────╯            │
-                                  │                                                                              │
                                   │                                                                              │
                                   │                                                                              │
                                   │                                                                              │

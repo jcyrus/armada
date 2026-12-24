@@ -254,6 +254,48 @@ fn agents_survive_the_cockpit_being_killed() {
 }
 
 #[test]
+fn finished_sessions_are_cleared_at_once_and_running_ones_stay() {
+    let sandbox = Sandbox::new();
+    let mut c = sandbox.cockpit();
+    c.start("cat");
+    for _ in 0..2 {
+        c.start_typing("sh");
+        c.keys(b"exit\r");
+        c.expect("new session");
+        c.expect("ENDED");
+        c.keys(STEP_OUT);
+        c.expect("? help");
+    }
+    c.expect("ENDED 2");
+    c.expect("clear D");
+    c.keys(b"D");
+    c.expect("dismissed 2 sessions");
+    c.expect_gone("ENDED");
+    c.expect("\u{b7} cat");
+    // tmux has let go of them too.
+    let left = sandbox.own_tmux(&["list-sessions", "-F", "#{session_name}"]);
+    assert_eq!(left.lines().count(), 1, "{left}");
+
+    // Or with a click on the heading.
+    c.start_typing("sh");
+    c.keys(b"exit\r");
+    c.expect("the agent has exited; d takes it off the list");
+    c.keys(STEP_OUT);
+    c.expect("d dismiss");
+    c.expect("clear D");
+    let screen = c.grid.contents();
+    let (y, x) = screen
+        .lines()
+        .enumerate()
+        .find_map(|(y, line)| Some((y + 1, line[..line.find("clear D")?].chars().count() + 1)))
+        .unwrap();
+    c.keys(format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m").as_bytes());
+    c.expect("dismissed 1 session");
+    c.expect_gone("ENDED");
+    c.quits(b"q");
+}
+
+#[test]
 fn the_shell_is_typed_into_put_away_and_outlives_the_cockpit() {
     let sandbox = Sandbox::new();
     let mut c = sandbox.tall_cockpit();

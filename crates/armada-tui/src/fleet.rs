@@ -1280,13 +1280,30 @@ impl Fleet {
         })
     }
 
-    /// Remove finished sessions from the list.
+    /// Remove the selected session from the list, if it has finished.
     pub fn dismiss_selected(&mut self) -> Option<VesselId> {
         let id = self.selected_id()?;
+        self.dismiss(&id)?;
+        Some(id)
+    }
+
+    /// Remove every finished session that is listed. Returns where they ran.
+    pub fn dismiss_ended(&mut self) -> Vec<PathBuf> {
+        let listed: Vec<_> = self.rows().into_iter().map(|row| row.key).collect();
+        listed
+            .into_iter()
+            .filter_map(|key| match key {
+                Selection::Owned(id) => self.dismiss(&id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn dismiss(&mut self, id: &VesselId) -> Option<PathBuf> {
         // Only a finished vessel can be dismissed; a running one must be
         // killed first, deliberately.
-        self.sessions.get(&id)?.exit?;
-        let session = self.sessions.remove(&id)?;
+        self.sessions.get(id)?.exit?;
+        let session = self.sessions.remove(id)?;
         self.registry.remove(&session.client);
         if let Some(sid) = session.session_id {
             self.by_session.remove(&sid);
@@ -1297,9 +1314,9 @@ impl Fleet {
         {
             let _ = server.kill(&name);
         }
-        self.order.retain(|x| x != &id);
+        self.order.retain(|x| x != id);
         self.reconcile_selection();
-        Some(id)
+        Some(session.cwd)
     }
 
     /// Resize every vessel. Called when the cockpit's layout changes, since
