@@ -63,6 +63,8 @@ pub enum SessionState {
     Working,
     /// Alive but quiet for this long. Inferred.
     Quiet(Duration),
+    /// Open, but nothing has been asked of it yet. Inferred.
+    Ready,
     /// Has nothing to do, for this long, going by its transcript.
     Idle(Option<Duration>),
     /// Getting on with it, reported by a hook. Observed.
@@ -104,6 +106,7 @@ impl SessionState {
         match self {
             Self::Starting => "starting".into(),
             Self::Working | Self::Busy => "working".into(),
+            Self::Ready => "ready".into(),
             Self::Idle(None) => "idle".into(),
             Self::Idle(Some(d)) => format!("idle {}", short_duration(*d)),
             Self::Quiet(d) => format!("quiet {}", short_duration(*d)),
@@ -239,6 +242,11 @@ impl Session {
             Some((_, since)) => return SessionState::Idle(since),
             None => {}
         }
+        // It would have said so itself, or its transcript would, had it been
+        // given anything to do. What it prints meanwhile is its greeting.
+        if self.session_id.is_some() {
+            return SessionState::Ready;
+        }
         let quiet_for = self.last_output.elapsed();
         if quiet_for < WORKING_WINDOW {
             return SessionState::Working;
@@ -264,7 +272,7 @@ impl Session {
             | SessionState::Busy
             | SessionState::Running { .. } => Standing::Working,
             SessionState::Quiet(d) if d < PAUSE => Standing::Working,
-            SessionState::Quiet(_) | SessionState::Idle(_) => Standing::Idle,
+            SessionState::Ready | SessionState::Quiet(_) | SessionState::Idle(_) => Standing::Idle,
         }
     }
 
@@ -1891,6 +1899,25 @@ mod tests {
             fleet.apply_hook(&stop_hook("new")).as_deref(),
             Some("armada")
         );
+    }
+
+    #[test]
+    fn an_agent_is_not_at_work_before_it_is_asked_for_anything() {
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
+        let id = fleet.spawn(Path::new("/"), "/bin/cat").unwrap();
+        assert!(fleet.get(&id).unwrap().standing() == Standing::Working);
+
+        // Known by its id, it would have said so.
+        fleet.sessions.get_mut(&id).unwrap().session_id = Some("new".into());
+        fleet.by_session.insert("new".into(), id.clone());
+        let session = fleet.get(&id).unwrap();
+        assert_eq!(session.state(), SessionState::Ready);
+        assert!(session.standing() == Standing::Idle && !session.state().is_observed());
+
+        fleet.apply_hook(&HookEvent::UserPrompt {
+            session_id: "new".into(),
+        });
+        assert!(fleet.get(&id).unwrap().standing() == Standing::Working);
     }
 
     fn labels(fleet: &Fleet) -> Vec<(Standing, String)> {

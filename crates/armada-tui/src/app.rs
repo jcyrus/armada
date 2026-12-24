@@ -20,7 +20,7 @@ use crate::clock::Clock;
 use crate::config::Loaded;
 use crate::fleet::{Change, Fleet, Selection, Standing};
 use crate::hooks::{HookEvent, HookServer};
-use crate::input::{Input, Key, KeyDecoder, Mouse, MouseAction, Stdin, read_stdin};
+use crate::input::{ASK_BACKGROUND, Input, Key, KeyDecoder, Mouse, MouseAction, Stdin, read_stdin};
 use crate::ledger::Ledger;
 use crate::locate::Place;
 use crate::marked::{Marked, Stage};
@@ -57,6 +57,11 @@ const ENDING: Duration = Duration::from_secs(8);
 
 /// How long a lone ESC may be the start of a longer sequence.
 const ESCAPE_WAIT: Duration = Duration::from_millis(50);
+
+/// How long the first frame waits for the terminal to say what its background
+/// is, so as not to change colour, and how long an answer is looked out for.
+const ANSWER_WAIT: Duration = Duration::from_millis(100);
+const ANSWER_LIMIT: Duration = Duration::from_secs(2);
 
 /// How often things that age on screen, such as uptimes, are redrawn, and how
 /// often the settings and the hook socket are looked at.
@@ -181,6 +186,8 @@ pub struct App {
     output_pending: Arc<AtomicBool>,
     survey: Option<Survey>,
     decoder: KeyDecoder,
+    /// When the terminal was asked for its background, until it answers.
+    asked: Option<Instant>,
     should_quit: bool,
     status: Option<String>,
     config: Loaded,
@@ -277,6 +284,7 @@ impl App {
             output_pending,
             survey: None,
             decoder: KeyDecoder::new(),
+            asked: None,
             should_quit: false,
             status: None,
             config: Loaded::defaults(),
@@ -511,6 +519,7 @@ impl App {
     pub fn run(mut self, terminal: &mut Tui) -> io::Result<()> {
         let tx = self.waker.clone();
         read_stdin(move |s| drop(tx.send(Wake::Stdin(s))))?;
+        self.ask_background()?;
 
         let mut last_frame: Option<Instant> = None;
         let mut last_second = Instant::now();
@@ -518,7 +527,14 @@ impl App {
         let mut dirty = true;
 
         while !self.should_quit {
-            let wait = if dirty {
+            let held = self
+                .asked
+                .filter(|_| last_frame.is_none())
+                .map(|at| ANSWER_WAIT.saturating_sub(at.elapsed()))
+                .filter(|left| !left.is_zero());
+            let wait = if let Some(left) = held {
+                left
+            } else if dirty {
                 last_frame.map_or(Duration::ZERO, |t| MIN_FRAME.saturating_sub(t.elapsed()))
             } else if self.decoder.is_pending() {
                 ESCAPE_WAIT
@@ -554,6 +570,10 @@ impl App {
                     dirty = true;
                 }
             }
+            if self.asked.is_some_and(|at| at.elapsed() > ANSWER_LIMIT) {
+                self.asked = None;
+                self.decoder.await_answer(false);
+            }
             if last_second.elapsed() >= SECOND {
                 last_second = Instant::now();
                 self.reload_rules();
@@ -565,12 +585,24 @@ impl App {
 
             self.follow_selection();
 
-            if dirty && last_frame.is_none_or(|t| t.elapsed() >= MIN_FRAME) {
+            let held =
+                last_frame.is_none() && self.asked.is_some_and(|at| at.elapsed() < ANSWER_WAIT);
+            if dirty && !held && last_frame.is_none_or(|t| t.elapsed() >= MIN_FRAME) {
                 self.draw(terminal)?;
                 last_frame = Some(Instant::now());
                 dirty = false;
             }
         }
+        Ok(())
+    }
+
+    /// Ask the terminal for its background. It answers on stdin, if at all.
+    fn ask_background(&mut self) -> io::Result<()> {
+        let mut stdout = io::stdout();
+        stdout.write_all(ASK_BACKGROUND)?;
+        stdout.flush()?;
+        self.decoder.await_answer(true);
+        self.asked = Some(Instant::now());
         Ok(())
     }
 
@@ -811,8 +843,15 @@ impl App {
 
     /// Handle one keystroke, in whichever mode the one before it left us.
     pub fn on_event(&mut self, event: &Input) {
-        if let Key::Mouse(mouse) = event.key {
-            return self.on_mouse(mouse);
+        match event.key {
+            Key::Mouse(mouse) => return self.on_mouse(mouse),
+            Key::Background(r, g, b) => {
+                self.asked = None;
+                self.decoder.await_answer(false);
+                self.theme = self.theme.on((r, g, b));
+                return;
+            }
+            _ => {}
         }
         self.marked = None;
         if !matches!(self.mode, Mode::Focus(_)) {

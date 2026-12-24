@@ -29,6 +29,8 @@ pub enum Key {
     Mouse(Mouse),
     /// Text pasted in one go, without the markers around it.
     Paste(String),
+    /// Not a key: the terminal says what its background is. Never forwarded.
+    Background(u8, u8, u8),
     /// A recognised sequence we have no name for. Carries its bytes so it can
     /// still be forwarded.
     Other,
@@ -74,11 +76,25 @@ pub struct Input {
 #[derive(Debug, Default)]
 pub struct KeyDecoder {
     buf: Vec<u8>,
+    /// Whether the terminal has been asked something it has yet to answer.
+    /// Otherwise what starts an answer is Alt-].
+    asked: bool,
 }
+
+/// Asks the terminal for its background.
+pub const ASK_BACKGROUND: &[u8] = b"\x1b]11;?\x1b\\";
+
+/// How it begins to answer.
+const ANSWER: &[u8] = b"\x1b]11;";
 
 impl KeyDecoder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether to look out for an answer from the terminal.
+    pub fn await_answer(&mut self, asked: bool) {
+        self.asked = asked;
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Input> {
@@ -129,6 +145,13 @@ impl KeyDecoder {
                 .windows(PASTE_END.len())
                 .position(|w| w == PASTE_END)
                 .map(|at| at + PASTE_END.len());
+        }
+
+        let so_far = self.buf.len().min(ANSWER.len());
+        if self.asked && self.buf[..so_far] == ANSWER[..so_far] {
+            let bell = self.buf.iter().position(|b| *b == 0x07).map(|at| at + 1);
+            let end = self.buf.windows(2).position(|w| w == b"\x1b\\");
+            return bell.or(end.map(|at| at + 2));
         }
 
         match self.buf[1] {
@@ -191,6 +214,9 @@ fn classify(raw: &[u8]) -> Key {
     if let Some(report) = raw.strip_prefix(b"\x1b[<") {
         return mouse(report).map_or(Key::Other, Key::Mouse);
     }
+    if let Some(answer) = raw.strip_prefix(ANSWER) {
+        return background(answer).map_or(Key::Other, |(r, g, b)| Key::Background(r, g, b));
+    }
     match raw {
         [0x1b] => Key::Esc,
         [0x0d] | [0x0a] => Key::Enter,
@@ -220,6 +246,20 @@ fn classify(raw: &[u8]) -> Key {
             Err(_) => Key::Other,
         },
     }
+}
+
+/// Read `rgb:2e2e/2e2e/3838`, whose parts have one to four digits each.
+fn background(answer: &[u8]) -> Option<(u8, u8, u8)> {
+    let answer = std::str::from_utf8(answer).ok()?;
+    let colour = answer.trim_end_matches(['\x07', '\\', '\x1b']);
+    let mut parts = colour.strip_prefix("rgb:")?.split('/').map(|digits| {
+        let most = 16u32.checked_pow(digits.len().try_into().ok()?)? - 1;
+        let part = u32::from_str_radix(digits, 16).ok()?;
+        u8::try_from((part * 255).checked_div(most)?).ok()
+    });
+    let mut next = || parts.next()?;
+    let rgb = (next()?, next()?, next()?);
+    parts.next().is_none().then_some(rgb)
 }
 
 /// Read a mouse report: `button;column;row`, then `M`, or `m` on letting go.
@@ -291,6 +331,33 @@ mod tests {
             .into_iter()
             .map(|i| i.key)
             .collect()
+    }
+
+    #[test]
+    fn an_answer_about_the_background_is_told_from_keys() {
+        let mut decoder = KeyDecoder::new();
+        // Nothing was asked, so this is Alt-] and a digit.
+        assert_eq!(decoder.feed(b"\x1b]1").len(), 2);
+
+        for answer in [
+            &b"\x1b]11;rgb:2e2e/2e2e/3838\x1b\\"[..],
+            b"\x1b]11;rgb:2e/2e/38\x07",
+        ] {
+            for cut in 1..answer.len() {
+                let mut decoder = KeyDecoder::new();
+                decoder.await_answer(true);
+                assert_eq!(decoder.feed(&answer[..cut]), [], "cut at {cut}");
+                let mut rest = answer[cut..].to_vec();
+                rest.push(b'n');
+                let keys: Vec<Key> = decoder.feed(&rest).into_iter().map(|i| i.key).collect();
+                assert_eq!(keys, [Key::Background(0x2e, 0x2e, 0x38), Key::Char('n')]);
+            }
+        }
+
+        decoder.await_answer(true);
+        assert_eq!(decoder.feed(b"\x1b]x").len(), 2, "Alt-] all the same");
+        let odd = decoder.feed(b"\x1b]11;rgb:zz/0/0\x07");
+        assert_eq!(odd[0].key, Key::Other);
     }
 
     #[test]

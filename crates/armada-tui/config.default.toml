@@ -42,9 +42,12 @@
 #quit = "q"
 #stop-all = "Q"
 
-# Colours, as "#rrggbb". An agent's own screen is not affected.
+# Colours, as "#rrggbb". An agent's own screen is not affected. The background
+# can also be "terminal", which is whatever your terminal has. The others are
+# then adjusted to it, but for any that you set. Where that is light or unknown,
+# it is "#08121f" instead.
 [theme]
-#background = "#08121f"
+#background = "terminal"
 #selection = "#12253a"
 #line = "#243d57"
 #strong = "#dce8f2"
