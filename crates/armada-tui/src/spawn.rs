@@ -8,6 +8,8 @@ use crate::ui::home_relative;
 pub enum Field {
     Directory,
     Command,
+    /// The branch of a new worktree.
+    Branch,
 }
 
 /// What the prompt wants the app to do next.
@@ -19,6 +21,9 @@ pub enum Outcome {
     Launch {
         cwd: PathBuf,
         command: String,
+        /// The branch to start on, in a worktree made for it. Empty to have
+        /// one named.
+        worktree: Option<String>,
     },
 }
 
@@ -102,6 +107,9 @@ pub struct SpawnPrompt {
     command: String,
     agents: Vec<String>,
     field: Field,
+    /// The branch typed, if a new worktree is wanted.
+    worktree: Option<String>,
+    in_repo: fn(&Path) -> bool,
     /// The directory last picked with the mouse.
     picked: Option<PathBuf>,
 }
@@ -116,6 +124,8 @@ impl SpawnPrompt {
             command: agents.first().cloned().unwrap_or_default(),
             agents,
             field: Field::Directory,
+            worktree: None,
+            in_repo: crate::worktree::in_repo,
             picked: None,
         };
         prompt.refilter();
@@ -201,6 +211,46 @@ impl SpawnPrompt {
         if let Some(agent) = self.agent().map(str::to_string) {
             self.set_command(&agent, !self.resumes());
         }
+        if self.resumes() {
+            self.leave_worktree();
+        }
+    }
+
+    /// Whether the selected directory is in a repository.
+    pub fn can_branch(&self) -> bool {
+        self.selected_dir().is_some_and(self.in_repo)
+    }
+
+    /// The branch typed for a new worktree, if there is to be one.
+    pub fn worktree(&self) -> Option<&str> {
+        self.worktree.as_deref().filter(|_| self.can_branch())
+    }
+
+    /// Start in a new worktree, or do not.
+    pub fn toggle_worktree(&mut self) {
+        if self.worktree().is_some() {
+            self.leave_worktree();
+        } else if self.can_branch() {
+            self.worktree.get_or_insert_default();
+            self.field = Field::Branch;
+            // There is no last session where nobody has been.
+            if self.resumes() {
+                self.toggle_resume();
+            }
+        }
+    }
+
+    fn leave_worktree(&mut self) {
+        self.worktree = None;
+        if self.field == Field::Branch {
+            self.field = Field::Directory;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_repos(mut self, in_repo: fn(&Path) -> bool) -> Self {
+        self.in_repo = in_repo;
+        self
     }
 
     /// Select a directory by its place in the list. Doing so again starts there.
@@ -228,6 +278,9 @@ impl SpawnPrompt {
             Some(dir) if !self.command.trim().is_empty() => Outcome::Launch {
                 cwd: dir.to_path_buf(),
                 command: self.command.trim().to_string(),
+                worktree: self
+                    .worktree()
+                    .map(|b| b.split_whitespace().collect::<Vec<_>>().join("-")),
             },
             _ => Outcome::Pending,
         }
@@ -289,9 +342,13 @@ impl SpawnPrompt {
             Key::Enter => self.launch(),
             Key::Tab if self.complete() => Outcome::Pending,
             Key::Tab | Key::BackTab => {
-                self.field = match self.field {
-                    Field::Directory => Field::Command,
-                    Field::Command => Field::Directory,
+                let branch = self.worktree().is_some();
+                self.field = match (self.field, *key == Key::Tab) {
+                    (Field::Directory, true) => Field::Command,
+                    (Field::Command, true) | (Field::Directory, false) if branch => Field::Branch,
+                    (Field::Branch, false) => Field::Command,
+                    (Field::Directory, false) => Field::Command,
+                    _ => Field::Directory,
                 };
                 Outcome::Pending
             }
@@ -319,42 +376,33 @@ impl SpawnPrompt {
                 self.toggle_resume();
                 Outcome::Pending
             }
-            Key::Backspace => {
-                match self.field {
-                    Field::Directory => {
-                        self.filter.pop();
-                        self.refilter();
-                    }
-                    Field::Command => {
-                        self.command.pop();
-                    }
-                }
+            Key::Ctrl('w') => {
+                self.toggle_worktree();
                 Outcome::Pending
             }
-            Key::Char(c) => {
-                match self.field {
-                    Field::Directory => {
-                        self.filter.push(*c);
-                        self.refilter();
-                    }
-                    Field::Command => self.command.push(*c),
-                }
-                Outcome::Pending
-            }
-            // A path or a command, pasted. Neither has a second line.
+            Key::Backspace => self.type_with(|text| {
+                text.pop();
+            }),
+            Key::Char(c) => self.type_with(|text| text.push(*c)),
+            // None of the fields has a second line.
             Key::Paste(text) => {
-                let line = text.lines().next().unwrap_or("");
-                match self.field {
-                    Field::Directory => {
-                        self.filter.push_str(line);
-                        self.refilter();
-                    }
-                    Field::Command => self.command.push_str(line),
-                }
-                Outcome::Pending
+                self.type_with(|field| field.push_str(text.lines().next().unwrap_or("")))
             }
             _ => Outcome::Pending,
         }
+    }
+
+    /// Change the text of the field being edited.
+    fn type_with(&mut self, change: impl FnOnce(&mut String)) -> Outcome {
+        match (self.field, &mut self.worktree) {
+            (Field::Command, _) => change(&mut self.command),
+            (Field::Branch, Some(branch)) => change(branch),
+            _ => {
+                change(&mut self.filter);
+                self.refilter();
+            }
+        }
+        Outcome::Pending
     }
 
     /// Case-insensitive substring match against the whole path.
@@ -552,7 +600,7 @@ mod tests {
             p.on_key(&Key::Char(c));
         }
         match p.on_key(&Key::Enter) {
-            Outcome::Launch { cwd, command } => {
+            Outcome::Launch { cwd, command, .. } => {
                 assert!(cwd.ends_with("tidemarket-vn"));
                 assert_eq!(command, "claude");
             }
@@ -673,6 +721,47 @@ mod tests {
         assert_eq!(p.pick_dir(9), Outcome::Pending);
         let started = p.pick_dir(2);
         assert!(matches!(started, Outcome::Launch { cwd, .. } if cwd.ends_with("kelpstaff.asia")));
+    }
+
+    #[test]
+    fn a_worktree_is_offered_only_in_a_repository() {
+        let mut p = prompt().with_repos(|dir| dir.ends_with("armada"));
+        let started = |p: &mut SpawnPrompt| match p.on_key(&Key::Enter) {
+            Outcome::Launch {
+                command, worktree, ..
+            } => (command, worktree),
+            other => panic!("{other:?}"),
+        };
+        p.on_key(&Key::Ctrl('r'));
+        p.on_key(&Key::Ctrl('w'));
+        assert_eq!(p.field(), Field::Branch);
+        assert_eq!(started(&mut p), ("claude".into(), Some(String::new())));
+        p.on_key(&Key::Paste(" fix the tide ".into()));
+        assert_eq!(started(&mut p).1.as_deref(), Some("fix-the-tide"));
+        assert_eq!(p.filter(), "");
+
+        for field in [Field::Directory, Field::Command, Field::Branch] {
+            p.on_key(&Key::Tab);
+            assert_eq!(p.field(), field);
+        }
+        for field in [Field::Command, Field::Directory, Field::Branch] {
+            p.on_key(&Key::BackTab);
+            assert_eq!(p.field(), field);
+        }
+
+        // Elsewhere there is nothing to branch from, but it is not forgotten.
+        p.on_key(&Key::Down);
+        assert_eq!(started(&mut p).1, None);
+        p.on_key(&Key::Up);
+        assert!(p.worktree().is_some());
+
+        p.on_key(&Key::Ctrl('r'));
+        assert!(p.resumes() && p.worktree().is_none());
+        assert_eq!(p.field(), Field::Directory);
+        p.on_key(&Key::Down);
+        p.on_key(&Key::Ctrl('w'));
+        assert_eq!(p.worktree(), None);
+        assert!(p.resumes(), "left alone, as nothing came of it");
     }
 
     #[test]

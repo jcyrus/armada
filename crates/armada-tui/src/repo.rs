@@ -1,6 +1,6 @@
 //! What has changed in the project an agent is working in.
 //!
-//! Git is asked on a thread of its own. It is only ever asked to read, and in
+//! Git is asked on a thread of its own. Here it is only asked to read, and in
 //! ways that take no lock, because the agent is using the same repository and
 //! must not find it busy.
 
@@ -137,8 +137,8 @@ impl Repo {
     }
 }
 
-/// A Git command that reads and does nothing else.
-fn git(dir: &Path) -> Command {
+/// A Git command that does nothing besides what it is asked.
+pub fn git(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
         // Neither starts a background process nor runs one of the repository's.
@@ -157,7 +157,8 @@ fn git(dir: &Path) -> Command {
 
 const PLAIN: [&str; 3] = ["--no-ext-diff", "--no-textconv", "--no-color"];
 
-fn read(command: &mut Command) -> Option<String> {
+/// What it printed, if it succeeded.
+pub fn read(command: &mut Command) -> Option<String> {
     let out = command.output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     out.status.success().then_some(text)

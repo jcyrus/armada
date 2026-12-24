@@ -18,7 +18,7 @@ start sessions of its own, and it finds the ones you started elsewhere.
 - **The whole picture:** full screen shows the fleet, the selected terminal, its details and changed
   files, and a timeline of what every agent did. `w` shows every terminal at once.
 - **Changed files:** what is modified in the session's repository, with diffs. Files the agent
-  edited itself are marked `◆`; Git is only ever read, without taking its lock.
+  edited itself are marked `◆`; Git is read without taking its lock.
 - **Activity:** tools, skills, MCP servers, model and token use, read from each agent's own
   transcripts, and how much of your Codex allowance is spent.
 - **Risk log:** commands such as a force-push or `rm -rf` are highlighted and recorded.
@@ -44,6 +44,19 @@ The mouse works too: click to select, click a terminal to type into it, and use 
 Press `n`, or click `+ new session` under the fleet. Choose Claude Code, Codex, Antigravity or your
 shell, then a directory: type part of its name, or a path starting with `/` or `~` for one that is
 not listed, which `Tab` completes. The keyboard goes straight into the new session.
+
+With `Ctrl-W`, or a click on `new worktree`, the session gets a Git worktree of its own, so that two
+agents in one project do not edit the same files. Name its branch, or leave that empty for one like
+`claude-1`. It starts from the last commit: changes you have not committed, and files Git ignores,
+such as `.env` or `node_modules`, are not in it.
+
+Worktrees are kept in `~/.armada/worktrees`. Armada never removes one, since it cannot know whether
+you still want the work. When you are done with it, from the project itself:
+
+```bash
+git worktree remove ~/.armada/worktrees/armada-claude-1
+git branch -d claude-1          # refuses if the branch has not been merged
+```
 
 ### Copying text
 

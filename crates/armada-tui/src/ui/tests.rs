@@ -270,6 +270,10 @@ fn every_other_screen() {
         asking(&mut app);
         matches(name, &app, size);
     }
+    let mut app = staged(USUAL);
+    asking(&mut app);
+    keys(&mut app, b"\x17");
+    matches("start-worktree", &app, USUAL);
 }
 
 #[test]
@@ -387,7 +391,8 @@ fn what_is_clicked_is_what_is_drawn_there() {
 fn asking(app: &mut App) {
     let dirs = ["reef", "harbour", "lagoon/deep"].map(|d| PathBuf::from("/work").join(d));
     let agents = ["claude", "codex", "agy", "zsh"].map(String::from).to_vec();
-    app.ask(SpawnPrompt::new(dirs.to_vec(), agents));
+    let prompt = SpawnPrompt::new(dirs.to_vec(), agents);
+    app.ask(prompt.with_repos(|dir| dir.ends_with("reef")));
 }
 
 #[test]
@@ -422,7 +427,19 @@ fn what_to_start_can_be_chosen_with_the_mouse() {
         click(&mut app, " zsh ");
         assert_eq!(command(&app).0, "zsh");
         assert!(!text(&drawn(&app, size)).contains("] continue last"));
+        click(&mut app, "] new worktree");
+        keys(&mut app, b"tide");
+        let shown = text(&drawn(&app, size));
+        assert!(shown.contains("[x] new worktree on branch tide"));
+        click(&mut app, "dir  ");
+        keys(&mut app, b"e");
+        click(&mut app, "on branch");
+        keys(&mut app, b"s");
+        assert!(text(&drawn(&app, size)).contains("on branch tides"));
+        click(&mut app, "dir  ");
+        keys(&mut app, b"\x7f");
         click(&mut app, "lagoon/deep");
+        assert!(text(&drawn(&app, size)).contains("only in a Git repository"));
         assert_eq!(command(&app).1, 2);
     }
 }

@@ -74,6 +74,13 @@ enum Wake {
     Ended(String),
     /// Text was to be copied, and whether a program here took it.
     Copied(String, bool),
+    /// A worktree was to be made, for a session to start in.
+    Worktree {
+        made: Result<PathBuf, String>,
+        /// The directory it was asked for from.
+        from: PathBuf,
+        command: String,
+    },
 }
 
 /// Step back out of an agent's terminal. Ctrl-] — the telnet escape.
@@ -735,6 +742,18 @@ impl App {
             Wake::Repo(event) => self.on_repo(event),
             Wake::Ended(message) => self.status = Some(message),
             Wake::Copied(text, taken) => self.copied(&text, taken)?,
+            Wake::Worktree {
+                made: Ok(dir),
+                from,
+                command,
+            } => {
+                self.launch(&dir, &command);
+                // Offered before the worktree, as it is where most begin.
+                recent::remember(&from);
+            }
+            Wake::Worktree { made: Err(why), .. } => {
+                self.status = Some(format!("no worktree made: {why}"));
+            }
             // These come round every second or so, mostly with nothing new.
             // `Fleet::tick` sees what has changed its standing, and the rest
             // can wait for the next regular frame.
@@ -1103,9 +1122,16 @@ impl App {
                 self.mode = Mode::Fleet;
                 self.status = None;
             }
-            Outcome::Launch { cwd, command } => {
+            Outcome::Launch {
+                cwd,
+                command,
+                worktree,
+            } => {
                 self.mode = Mode::Fleet;
-                self.launch(&cwd, &command);
+                match worktree {
+                    Some(branch) => self.launch_apart(cwd, command, branch),
+                    None => self.launch(&cwd, &command),
+                }
             }
         }
     }
@@ -1128,8 +1154,31 @@ impl App {
         self.mode = Mode::Spawn(Box::new(prompt));
     }
 
-    /// Start a session and type into it.
+    /// Start a session in a worktree made for it. Checking out a large project
+    /// takes a while, so that is waited for elsewhere.
+    fn launch_apart(&mut self, from: PathBuf, command: String, branch: String) {
+        let Some(home) = crate::worktree::home() else {
+            self.status = Some("no worktree made: HOME is not set".into());
+            return;
+        };
+        self.status = Some("making a worktree…".into());
+        let tx = self.waker.clone();
+        std::thread::spawn(move || {
+            let program = command.split_whitespace().next().unwrap_or_default();
+            let agent = program.rsplit('/').next().unwrap_or_default();
+            let made = crate::worktree::make(&from, &branch, agent, &home);
+            drop(tx.send(Wake::Worktree {
+                made,
+                from,
+                command,
+            }));
+        });
+    }
+
+    /// Start a session and type into it, unless something else has the keyboard
+    /// by now.
     fn launch(&mut self, cwd: &std::path::Path, command: &str) {
+        let before = self.fleet.selection().cloned();
         match self.fleet.spawn(cwd, command) {
             Ok(id) => {
                 recent::remember(cwd);
@@ -1137,7 +1186,15 @@ impl App {
                 if let (Some(survey), Some(id)) = (&self.survey, started) {
                     survey.watch(id);
                 }
-                self.focus(false);
+                if matches!(self.mode, Mode::Fleet) {
+                    self.status = None;
+                    self.focus(false);
+                } else {
+                    if let Some(before) = before {
+                        self.fleet.select(&before);
+                    }
+                    self.status = Some(format!("started {command} in {}", cwd.display()));
+                }
             }
             Err(e) => self.status = Some(format!("spawn failed: {e}")),
         }
@@ -1375,6 +1432,7 @@ impl App {
                         match hit {
                             Some(SpawnHit::Agent(i)) => prompt.pick_agent(i),
                             Some(SpawnHit::Resume) => prompt.toggle_resume(),
+                            Some(SpawnHit::Worktree) => prompt.toggle_worktree(),
                             Some(SpawnHit::Field(field)) => prompt.edit(field),
                             _ => {}
                         }

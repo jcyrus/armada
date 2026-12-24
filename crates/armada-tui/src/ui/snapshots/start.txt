@@ -8,11 +8,11 @@
 │ ⠋ harbour    │ with  claude   codex   agy   zsh  [ ] continue last session                      │              │
 │   Bash: pnpm │ run  claude                                                                      │              │
 │              │ dir  ▏ part of a name, or a path from / or ~                                     │              │
-│ IDLE 3       │                                                                                  │              │
-│ ○ lagoon     │ ▌ /work/reef                                                                     │              │
-│   no recent s│   /work/harbour                                                                  │              │
-│ ○ a-name-that│   /work/lagoon/deep                                                              │              │
-│   no recent s│                                                                                  │              │
+│ IDLE 3       │ git  [ ] new worktree ^W, apart from other agents' edits                         │              │
+│ ○ lagoon     │                                                                                  │              │
+│   no recent s│ ▌ /work/reef                                                                     │              │
+│ ○ a-name-that│   /work/harbour                                                                  │              │
+│   no recent s│   /work/lagoon/deep                                                              │              │
 │ ○ 潮汐       │                                                                                  │              │
 │   no recent s│                                                                                  │              │
 │              │                                                                                  │              │
