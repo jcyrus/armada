@@ -55,6 +55,9 @@ impl Sandbox {
             .cwd(self.dir.join("Projects/demo"))
             .env("HOME", self.dir.to_string_lossy())
             .env("SHELL", "/bin/sh")
+            .env("PATH", self.path_with_a_clipboard())
+            .env("SSH_CONNECTION", "")
+            .env("SSH_TTY", "")
             .env("ARMADA_SOCKET_DIR", self.dir.join("s").to_string_lossy())
             .env("ARMADA_TMUX", tmux)
             .env("TMUX", format!("{},1,0", self.users_socket()));
@@ -62,6 +65,23 @@ impl Sandbox {
         let cockpit = Cockpit { vessel, grid };
         cockpit.expect("FLEET");
         cockpit
+    }
+
+    /// Programs that keep what is copied in a file, ahead of the real ones.
+    fn path_with_a_clipboard(&self) -> String {
+        use std::os::unix::fs::PermissionsExt;
+
+        let bin = self.dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["pbcopy", "wl-copy"] {
+            let script = format!(
+                "#!/bin/sh\ncat > '{0}.new' && mv '{0}.new' '{0}'\n",
+                self.dir.join("clipboard").display()
+            );
+            std::fs::write(bin.join(name), script).unwrap();
+            std::fs::set_permissions(bin.join(name), PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
     }
 
     fn cockpit(&self) -> Cockpit {
@@ -114,9 +134,17 @@ impl Cockpit {
         self.until(&format!("no {text}"), |s| !s.contains(text));
     }
 
-    /// Start `command` in the first directory offered.
+    /// Start `command` in the first directory offered, and step out of it.
     #[track_caller]
     fn start(&mut self, command: &str) {
+        self.start_typing(command);
+        self.keys(STEP_OUT);
+        self.expect("? help");
+    }
+
+    /// Start `command`, which leaves the keyboard in it.
+    #[track_caller]
+    fn start_typing(&mut self, command: &str) {
         self.keys(b"n");
         self.expect("START A");
         self.keys(b"\t\x7f\x7f\x7f\x7f\x7f\x7f");
@@ -124,6 +152,7 @@ impl Cockpit {
         self.expect(&format!("run  {command}"));
         self.keys(b"\r");
         self.expect(&format!("\u{b7} {command}"));
+        self.expect("back to the fleet");
     }
 
     #[track_caller]
@@ -430,6 +459,55 @@ fn a_session_is_found_by_name_and_mouse_reports_never_reach_it() {
     });
     c.keys(STEP_OUT);
     c.expect("FLEET");
+    c.quits(b"q");
+}
+
+#[test]
+fn a_session_started_from_a_path_takes_keys_at_once_and_its_text_can_be_copied() {
+    let sandbox = Sandbox::new();
+    // Not where projects are looked for.
+    std::fs::create_dir_all(sandbox.dir.join("elsewhere/cove")).unwrap();
+    let mut c = sandbox.cockpit();
+    c.keys(b"n");
+    c.expect("START A");
+    c.keys(b"~/elsewhere/co\t");
+    c.expect("dir  ~/elsewhere/cove/");
+    c.keys(b"\t\x7f\x7f\x7f\x7f\x7f\x7fsh\r");
+    c.expect("back to the fleet");
+    c.keys(b"clear; pwd; echo copy-$((40+2)) this; cat\r");
+    c.expect("elsewhere/cove");
+    c.expect("copy-42 this");
+
+    // From the start of its line to the end of "copy-42".
+    let screen = c.grid.contents();
+    let (row, line) = screen
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.contains("copy-42 this"))
+        .unwrap();
+    let col = line[..line.find("copy-42").unwrap()].chars().count();
+    let (x, y) = (col + 1, row + 1);
+    let drag = format!("\x1b[<0;{x};{y}M\x1b[<32;{0};{y}M\x1b[<0;{0};{y}m", x + 6);
+    c.keys(drag.as_bytes());
+    c.expect("copied 1 line");
+    let copied = std::fs::read_to_string(sandbox.dir.join("clipboard")).unwrap();
+    assert_eq!(copied, "copy-42");
+
+    // None of that reached the program, and typing carries on.
+    c.keys(b"clean\r");
+    c.until("the line arrives alone", |s| {
+        s.matches("clean").count() == 2 && !s.contains("[<")
+    });
+    c.expect("back to the fleet");
+    c.keys(STEP_OUT);
+
+    c.keys(b"N");
+    c.expect("START A");
+    c.keys(b"\t\x7f\x7f\x7f\x7f\x7f\x7fsh\r");
+    c.expect("2 agents");
+    c.keys(b"clear; pwd\r");
+    c.expect("elsewhere/cove");
+    c.keys(STEP_OUT);
     c.quits(b"q");
 }
 

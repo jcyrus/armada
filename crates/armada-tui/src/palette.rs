@@ -8,6 +8,8 @@ use crate::input::Key;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     New,
+    /// The same, where the selected session works.
+    NewHere,
     Next,
     Previous,
     NextWaiting,
@@ -60,6 +62,13 @@ const fn action(
 
 pub const ACTIONS: &[Action] = &[
     action("new", "n", "", "start a session", Command::New),
+    action(
+        "new-here",
+        "N",
+        "",
+        "start another in its directory",
+        Command::NewHere,
+    ),
     action("", "", "⏎", "type into the selected session", Command::Type),
     action(
         "zoom",
@@ -133,7 +142,7 @@ pub const ACTIONS: &[Action] = &[
         "mouse",
         "m",
         "",
-        "mouse on or off, to select text",
+        "mouse on or off in Armada",
         Command::Mouse,
     ),
     action("help", "?", "", "help", Command::Help),

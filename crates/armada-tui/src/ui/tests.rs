@@ -24,6 +24,7 @@ use crate::hooks::HookEvent;
 use crate::input::KeyDecoder;
 use crate::locate::Place;
 use crate::repo::{Changes, FileChange, RepoEvent};
+use crate::spawn::SpawnPrompt;
 use crate::timeline::{Entry, Kind};
 
 const WIDE: (u16, u16) = (233, 48);
@@ -264,6 +265,11 @@ fn every_other_screen() {
         }
         matches(name, &app, size);
     }
+    for (name, size) in [("start", USUAL), ("start-small", SMALL)] {
+        let mut app = staged(size);
+        asking(&mut app);
+        matches(name, &app, size);
+    }
 }
 
 #[test]
@@ -376,6 +382,136 @@ fn what_is_clicked_is_what_is_drawn_there() {
     assert!(app.zoomed(), "a second click goes in");
     keys(&mut app, b"\x1d");
     assert!(app.in_wall() && !app.zoomed(), "and out leads back");
+}
+
+fn asking(app: &mut App) {
+    let dirs = ["reef", "harbour", "lagoon/deep"].map(|d| PathBuf::from("/work").join(d));
+    let agents = ["claude", "codex", "agy", "zsh"].map(String::from).to_vec();
+    app.ask(SpawnPrompt::new(dirs.to_vec(), agents));
+}
+
+#[test]
+fn what_to_start_can_be_chosen_with_the_mouse() {
+    for size in [WIDE, USUAL, SMALL] {
+        let mut app = staged(size);
+        let click = |app: &mut App, needle: &str| {
+            let shown = text(&drawn(app, size));
+            let (y, line) = shown
+                .lines()
+                .enumerate()
+                .filter(|(y, _)| *y > 0)
+                .find(|(_, line)| line.contains(needle))
+                .expect(needle);
+            // The last on its line, as the dialog may lie over the fleet.
+            let x = unicode_width::UnicodeWidthStr::width(&line[..line.rfind(needle).unwrap()]);
+            let at = format!("{};{}", x + 1, y + 1);
+            keys(app, format!("\x1b[<0;{at}M\x1b[<0;{at}m").as_bytes());
+        };
+        let command = |app: &App| match app.mode() {
+            Mode::Spawn(p) => (p.command().to_string(), p.selected_index()),
+            _ => panic!("not choosing"),
+        };
+        click(&mut app, "+ new session");
+        assert!(matches!(app.mode(), Mode::Spawn(_)), "{size:?}");
+
+        asking(&mut app);
+        click(&mut app, " codex ");
+        assert_eq!(command(&app).0, "codex");
+        click(&mut app, "] continue last");
+        assert_eq!(command(&app).0, "codex resume --last");
+        click(&mut app, " zsh ");
+        assert_eq!(command(&app).0, "zsh");
+        assert!(!text(&drawn(&app, size)).contains("] continue last"));
+        click(&mut app, "lagoon/deep");
+        assert_eq!(command(&app).1, 2);
+    }
+}
+
+#[test]
+fn text_is_marked_by_dragging_and_a_click_still_goes_in() {
+    let shown = |app: &App| {
+        let buffer = drawn(app, USUAL);
+        let mut lit = String::new();
+        for y in 1..39 {
+            for x in 35..110 {
+                let cell = &buffer[(x, y)];
+                if cell.modifier.contains(Modifier::REVERSED) {
+                    lit.push_str(cell.symbol());
+                }
+            }
+        }
+        lit
+    };
+    let output = |app: &mut App, bytes: &[u8]| {
+        let key = app.fleet().selection().unwrap().clone();
+        app.screen(&key).unwrap().sink_bytes(bytes);
+        app.tick();
+    };
+    for zoomed in [false, true] {
+        let mut app = staged(USUAL);
+        // "May" is on the second row, in from the border unless zoomed.
+        let (x, y) = if zoomed { (1, 3) } else { (36, 4) };
+        if zoomed {
+            keys(&mut app, b"z");
+        }
+        let at = |button: u16, x: u16, end: char| format!("\x1b[<{button};{x};{y}{end}");
+        keys(&mut app, at(0, x, 'M').as_bytes());
+        keys(&mut app, at(32, x + 4, 'M').as_bytes());
+        // What is written meanwhile does not move what is being marked.
+        output(&mut app, b"\x1b[1;1H\x1b[2JSomething else");
+        assert_eq!(app.marked().unwrap().text(), "May I");
+        assert!(text(&drawn(&app, USUAL)).contains("May I run this?"));
+        output(&mut app, b"\x1b[2;1HMay I run this?");
+        keys(&mut app, at(0, x + 4, 'm').as_bytes());
+        assert_eq!(matches!(app.mode(), Mode::Focus(_)), zoomed);
+        assert!(text(&drawn(&app, USUAL)).contains("Something else"));
+        if !zoomed {
+            assert_eq!(shown(&app), "May I");
+        }
+        output(&mut app, b"\x1b[4;1Hmore");
+        assert!(app.marked().is_some(), "still there");
+        output(&mut app, b"\x1b[2;1HNow");
+        assert!(app.marked().is_none(), "written over");
+    }
+
+    let mut app = staged(USUAL);
+    keys(&mut app, b"\x1b[<0;36;4M");
+    assert!(matches!(app.mode(), Mode::Fleet), "not until it comes up");
+    keys(&mut app, b"\x1b[<0;36;4m");
+    assert!(matches!(app.mode(), Mode::Focus(_)));
+    assert!(app.marked().is_none());
+    // Dragging works while typing too, and a key puts it away.
+    keys(&mut app, b"\x1b[<0;36;4M\x1b[<32;38;4M\x1b[<0;38;4m");
+    assert_eq!(app.marked().unwrap().text(), "May");
+    keys(&mut app, b"\x1b[C");
+    assert!(app.marked().is_none());
+}
+
+#[test]
+fn typing_goes_on_in_the_next_session_that_needs_you() {
+    let typing_into = |app: &App| match app.mode() {
+        Mode::Focus(Selection::Discovered(key)) => key.clone(),
+        _ => panic!("not typing"),
+    };
+    for (enter, zoomed) in [(b"j\r", false), (b"jz", true)] {
+        let mut app = staged(USUAL);
+        keys(&mut app, enter);
+        assert!(typing_into(&app).contains("harbour"));
+        keys(&mut app, b"\x1c");
+        assert!(typing_into(&app).contains("reef"));
+        assert_eq!(app.zoomed(), zoomed);
+        // Nobody else does, so it stays, and says so.
+        keys(&mut app, b"\x1c");
+        assert!(typing_into(&app).contains("reef"));
+        assert!(app.status().unwrap().contains("nothing else"));
+        keys(&mut app, b"\x1b[C");
+        assert_eq!(app.status(), None);
+    }
+
+    // Even if it is filtered out.
+    let mut app = staged(USUAL);
+    keys(&mut app, b"/harbour\r\r\x1c");
+    assert!(typing_into(&app).contains("reef"));
 }
 
 /// The sessions in the README's pictures: nobody's real ones.

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::input::Key;
+use crate::ui::home_relative;
 
 /// Which field the prompt is editing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,21 +60,33 @@ pub fn known_agent(name: &str) -> Option<&'static str> {
     AGENTS.iter().map(|(n, _)| *n).find(|n| *n == name)
 }
 
-/// The agents that can be started here, or the usual one if none are found, so
-/// that the prompt says something rather than nothing.
-pub fn installed_agents() -> Vec<&'static str> {
+/// What can be started here: the agents that are installed, or the usual one if
+/// none are found, so that the prompt says something rather than nothing. Then
+/// the user's shell.
+pub fn installed() -> Vec<String> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-    let found: Vec<&str> = AGENTS
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    offered(&shell, |name| {
+        dirs.iter().any(|dir| dir.join(name).is_file())
+    })
+}
+
+fn offered(shell: &str, installed: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut found: Vec<String> = AGENTS
         .iter()
-        .map(|(name, _)| *name)
-        .filter(|name| dirs.iter().any(|dir| dir.join(name).is_file()))
+        .map(|(name, _)| name.to_string())
+        .filter(|name| installed(name))
         .collect();
     if found.is_empty() {
-        vec![AGENTS[0].0]
-    } else {
-        found
+        found.push(AGENTS[0].0.into());
     }
+    // By its name alone if that finds it, since that is what gets shown.
+    let name = shell.rsplit('/').next().unwrap_or_default();
+    if !name.is_empty() {
+        found.push(if installed(name) { name } else { shell }.into());
+    }
+    found
 }
 
 /// The "start a vessel" modal: pick a directory, confirm a command.
@@ -84,23 +97,26 @@ pub fn installed_agents() -> Vec<&'static str> {
 pub struct SpawnPrompt {
     candidates: Vec<PathBuf>,
     filter: String,
-    matches: Vec<usize>,
+    matches: Vec<PathBuf>,
     selected: usize,
     command: String,
-    agents: Vec<&'static str>,
+    agents: Vec<String>,
     field: Field,
+    /// The directory last picked with the mouse.
+    picked: Option<PathBuf>,
 }
 
 impl SpawnPrompt {
-    pub fn new(candidates: Vec<PathBuf>, agents: Vec<&'static str>) -> Self {
+    pub fn new(candidates: Vec<PathBuf>, agents: Vec<String>) -> Self {
         let mut prompt = Self {
             candidates,
             filter: String::new(),
             matches: Vec::new(),
             selected: 0,
-            command: agents.first().copied().unwrap_or_default().to_string(),
+            command: agents.first().cloned().unwrap_or_default(),
             agents,
             field: Field::Directory,
+            picked: None,
         };
         prompt.refilter();
         prompt
@@ -108,8 +124,18 @@ impl SpawnPrompt {
 
     /// Offer this agent first, if it is there.
     pub fn starting_with(mut self, agent: Option<&str>) -> Self {
-        if let Some(agent) = agent.filter(|a| self.agents.contains(a)) {
+        if let Some(agent) = agent.filter(|a| self.agents.iter().any(|x| x == a)) {
             self.set_command(agent, false);
+        }
+        self
+    }
+
+    /// Offer this directory first.
+    pub fn starting_in(mut self, dir: Option<PathBuf>) -> Self {
+        if let Some(dir) = dir {
+            self.candidates.retain(|d| *d != dir);
+            self.candidates.insert(0, dir);
+            self.refilter();
         }
         self
     }
@@ -130,14 +156,22 @@ impl SpawnPrompt {
         recent.iter().cloned().chain(rest).collect()
     }
 
-    pub fn agents(&self) -> &[&'static str] {
+    pub fn agents(&self) -> &[String] {
         &self.agents
     }
 
     /// The agent the command starts, if it is one of those offered.
-    pub fn agent(&self) -> Option<&'static str> {
+    pub fn agent(&self) -> Option<&str> {
         let program = self.command.split_whitespace().next()?;
-        self.agents.iter().copied().find(|a| *a == program)
+        self.agents
+            .iter()
+            .map(String::as_str)
+            .find(|a| *a == program)
+    }
+
+    /// Whether what the command starts can pick up its last session.
+    pub fn can_resume(&self) -> bool {
+        self.agent().is_some_and(|a| known_agent(a).is_some())
     }
 
     /// Whether the command picks up where the last session left off.
@@ -147,21 +181,81 @@ impl SpawnPrompt {
 
     fn choose_agent(&mut self, step: usize) {
         let n = self.agents.len();
-        let next = match self.agent() {
-            Some(a) => {
-                let i = self.agents.iter().position(|x| *x == a).unwrap_or(0);
-                (i + step) % n
-            }
+        let now = self.agent();
+        let next = match self.agents.iter().position(|a| Some(a.as_str()) == now) {
+            Some(i) => (i + step) % n,
             None => 0,
         };
-        let resumes = self.resumes();
-        self.set_command(self.agents[next], resumes);
+        self.pick_agent(next);
+    }
+
+    /// Start this one of the agents offered.
+    pub fn pick_agent(&mut self, i: usize) {
+        if let Some(agent) = self.agents.get(i).cloned() {
+            self.set_command(&agent, self.resumes());
+        }
+    }
+
+    /// Continue the agent's last session, or do not.
+    pub fn toggle_resume(&mut self) {
+        if let Some(agent) = self.agent().map(str::to_string) {
+            self.set_command(&agent, !self.resumes());
+        }
+    }
+
+    /// Select a directory by its place in the list. Doing so again starts there.
+    pub fn pick_dir(&mut self, i: usize) -> Outcome {
+        let Some(dir) = self.matches.get(i) else {
+            return Outcome::Pending;
+        };
+        // The one selected to begin with has not been picked by anybody.
+        let again = i == self.selected && self.picked.as_ref() == Some(dir);
+        self.picked = Some(dir.clone());
+        self.selected = i;
+        if again {
+            self.launch()
+        } else {
+            Outcome::Pending
+        }
+    }
+
+    pub fn edit(&mut self, field: Field) {
+        self.field = field;
+    }
+
+    fn launch(&self) -> Outcome {
+        match self.selected_dir() {
+            Some(dir) if !self.command.trim().is_empty() => Outcome::Launch {
+                cwd: dir.to_path_buf(),
+                command: self.command.trim().to_string(),
+            },
+            _ => Outcome::Pending,
+        }
+    }
+
+    /// Write out the selected directory, if a path is being typed and there is
+    /// more of it to write.
+    fn complete(&mut self) -> bool {
+        if self.field != Field::Directory || typed_path(&self.filter).is_none() {
+            return false;
+        }
+        let Some(dir) = self.selected_dir() else {
+            return false;
+        };
+        let whole = format!("{}/", home_relative(dir).trim_end_matches('/'));
+        if whole == self.filter {
+            return false;
+        }
+        self.filter = whole;
+        self.refilter();
+        true
     }
 
     fn set_command(&mut self, agent: &str, resume: bool) {
-        if let Some((fresh, resumed)) = AGENTS.iter().find(|(name, _)| *name == agent) {
-            self.command = (if resume { resumed } else { fresh }).to_string();
-        }
+        self.command = match AGENTS.iter().find(|(name, _)| *name == agent) {
+            Some((_, resumed)) if resume => resumed.to_string(),
+            _ => agent.to_string(),
+        };
     }
 
     pub fn filter(&self) -> &str {
@@ -182,30 +276,18 @@ impl SpawnPrompt {
 
     /// The directories currently matching the filter.
     pub fn visible(&self) -> Vec<&Path> {
-        self.matches
-            .iter()
-            .filter_map(|i| self.candidates.get(*i))
-            .map(PathBuf::as_path)
-            .collect()
+        self.matches.iter().map(PathBuf::as_path).collect()
     }
 
     pub fn selected_dir(&self) -> Option<&Path> {
-        self.matches
-            .get(self.selected)
-            .and_then(|i| self.candidates.get(*i))
-            .map(PathBuf::as_path)
+        self.matches.get(self.selected).map(PathBuf::as_path)
     }
 
     pub fn on_key(&mut self, key: &Key) -> Outcome {
         match key {
             Key::Esc => Outcome::Cancelled,
-            Key::Enter => match self.selected_dir() {
-                Some(dir) if !self.command.trim().is_empty() => Outcome::Launch {
-                    cwd: dir.to_path_buf(),
-                    command: self.command.trim().to_string(),
-                },
-                _ => Outcome::Pending,
-            },
+            Key::Enter => self.launch(),
+            Key::Tab if self.complete() => Outcome::Pending,
             Key::Tab | Key::BackTab => {
                 self.field = match self.field {
                     Field::Directory => Field::Command,
@@ -234,9 +316,7 @@ impl SpawnPrompt {
                 Outcome::Pending
             }
             Key::Ctrl('r') => {
-                if let Some(agent) = self.agent() {
-                    self.set_command(agent, !self.resumes());
-                }
+                self.toggle_resume();
                 Outcome::Pending
             }
             Key::Backspace => {
@@ -282,21 +362,69 @@ impl SpawnPrompt {
     /// Matching the full path rather than the final component lets
     /// `open/arm` narrow to `~/Projects/opensource/armada`, which is how people
     /// actually remember where things live.
+    ///
+    /// Something that starts as a path does is taken for one, and can lead
+    /// anywhere on the machine.
     fn refilter(&mut self) {
+        if let Some(path) = typed_path(&self.filter) {
+            self.matches = under(&path, self.filter == "~" || self.filter.ends_with('/'));
+            self.selected = 0;
+            return;
+        }
         let needle = self.filter.to_lowercase();
         self.matches = self
             .candidates
             .iter()
-            .enumerate()
-            .filter(|(_, p)| {
-                needle.is_empty() || p.to_string_lossy().to_lowercase().contains(&needle)
-            })
-            .map(|(i, _)| i)
+            .filter(|p| needle.is_empty() || p.to_string_lossy().to_lowercase().contains(&needle))
+            .cloned()
             .collect();
         if self.selected >= self.matches.len() {
             self.selected = self.matches.len().saturating_sub(1);
         }
     }
+}
+
+/// What was typed, if it is a path: from the root, or from home.
+fn typed_path(text: &str) -> Option<PathBuf> {
+    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let path = match text.strip_prefix('~') {
+        Some("") => home()?,
+        Some(rest) => home()?.join(rest.strip_prefix('/')?),
+        None if text.starts_with('/') => PathBuf::from(text),
+        None => return None,
+    };
+    // Without a trailing slash, which would make it look like another path.
+    Some(path.components().collect())
+}
+
+/// The directory at `path` and those in it if it is `whole`, or else those
+/// beside it whose names begin the same way.
+fn under(path: &Path, whole: bool) -> Vec<PathBuf> {
+    let (parent, start) = match (whole, path.parent(), path.file_name()) {
+        (false, Some(parent), Some(name)) => (parent, name.to_string_lossy().to_lowercase()),
+        _ => (path, String::new()),
+    };
+    let mut found: Vec<PathBuf> = std::fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            name.starts_with(&start) && (start.starts_with('.') || !name.starts_with('.'))
+        })
+        .map(|entry| entry.path())
+        .filter(|dir| dir.is_dir() && dir != path)
+        .collect();
+    found.sort();
+    // On a disk that ignores case this may be one of those found by another
+    // spelling, and then it need not be there twice.
+    let listed = |dir: &PathBuf| {
+        dir.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase()
+    };
+    if path.is_dir() && !found.iter().any(listed) {
+        found.insert(0, path.to_path_buf());
+    }
+    found
 }
 
 fn collect_dirs(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -352,7 +480,7 @@ mod tests {
                 PathBuf::from("/Users/x/Projects/kelpstaff.asia"),
                 PathBuf::from("/Users/x/Projects/tidemarket-vn"),
             ],
-            vec!["claude", "codex", "agy"],
+            ["claude", "codex", "agy"].map(String::from).to_vec(),
         )
     }
 
@@ -470,6 +598,81 @@ mod tests {
         let here = std::env::current_dir().unwrap();
         let found = SpawnPrompt::discover(&["/zzz".into(), here.clone()], &[]);
         assert_eq!(found, [PathBuf::from("/zzz"), here]);
+    }
+
+    #[test]
+    fn the_shell_is_offered_after_the_agents() {
+        let has = |names: &'static [&str]| move |name: &str| names.contains(&name);
+        assert_eq!(
+            offered("/bin/zsh", has(&["codex", "zsh"])),
+            ["codex", "zsh"]
+        );
+        assert_eq!(offered("/x/fish", has(&["agy"])), ["agy", "/x/fish"]);
+        assert_eq!(offered("", has(&[])), ["claude"]);
+
+        let agents = ["claude", "zsh"].map(String::from).to_vec();
+        let mut p = SpawnPrompt::new(vec!["/x".into()], agents);
+        assert!(p.can_resume());
+        p.on_key(&Key::Ctrl('r'));
+        p.on_key(&Key::Right);
+        assert_eq!((p.command(), p.can_resume()), ("zsh", false));
+        p.on_key(&Key::Ctrl('r'));
+        assert_eq!(p.command(), "zsh", "a shell has nothing to continue");
+        p.on_key(&Key::Right);
+        assert_eq!(p.command(), "claude");
+    }
+
+    #[test]
+    fn a_path_leads_anywhere_and_tab_completes_it() {
+        let root = std::env::temp_dir().join(format!("armada-spawn-{}", std::process::id()));
+        let root = root.as_path();
+        for dir in ["reef/inner", "reef-two", "Lagoon", ".hidden"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join("reef.txt"), "").unwrap();
+        let mut p = prompt();
+        let typed = |p: &mut SpawnPrompt, text: &str| {
+            p.on_key(&Key::Paste(text.into()));
+        };
+        typed(&mut p, &format!("{}/", root.display()));
+        let all = ["", "Lagoon", "reef", "reef-two"].map(|d| root.join(d));
+        assert_eq!(p.visible(), all);
+        typed(&mut p, "ree");
+        assert_eq!(p.visible(), [root.join("reef"), root.join("reef-two")]);
+        p.on_key(&Key::Tab);
+        assert_eq!(p.filter(), format!("{}/reef/", root.display()));
+        assert_eq!(p.visible(), [root.join("reef"), root.join("reef/inner")]);
+        assert_eq!(p.field(), Field::Directory);
+        // Nothing is left to complete, so it does what it usually does.
+        p.on_key(&Key::Tab);
+        assert_eq!(p.field(), Field::Command);
+        match p.on_key(&Key::Enter) {
+            Outcome::Launch { cwd, .. } => assert_eq!(cwd, root.join("reef")),
+            other => panic!("{other:?}"),
+        }
+        p.on_key(&Key::BackTab);
+        typed(&mut p, "nowhere");
+        assert!(p.visible().is_empty());
+        assert_eq!(p.on_key(&Key::Enter), Outcome::Pending);
+        std::fs::remove_dir_all(root).unwrap();
+
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert_eq!(typed_path("~"), Some(home.clone()));
+        assert_eq!(typed_path("~/a/"), Some(home.join("a")));
+        assert_eq!(typed_path("~a"), None);
+        assert_eq!(typed_path("a/b"), None);
+    }
+
+    #[test]
+    fn a_directory_picked_twice_starts_there() {
+        let mut p = prompt().starting_in(Some("/work/reef".into()));
+        assert_eq!(p.selected_dir(), Some(Path::new("/work/reef")));
+        assert_eq!(p.visible().len(), 4);
+        assert_eq!(p.pick_dir(0), Outcome::Pending, "not picked before");
+        assert_eq!(p.pick_dir(2), Outcome::Pending);
+        assert_eq!(p.pick_dir(9), Outcome::Pending);
+        let started = p.pick_dir(2);
+        assert!(matches!(started, Outcome::Launch { cwd, .. } if cwd.ends_with("kelpstaff.asia")));
     }
 
     #[test]

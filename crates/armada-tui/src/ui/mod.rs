@@ -27,8 +27,12 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use crate::app::{App, Mode};
 use crate::fleet::{Row, Selection, Standing};
+use crate::marked::Stage;
 use crate::palette::Command;
 use layout::{Areas, areas, inside};
+pub use overlay::spawn_hit;
+pub use terminal::cell_at;
+pub use text::home_relative;
 use text::{clip, compact};
 use theme::Theme;
 
@@ -44,6 +48,17 @@ pub enum Hit {
     File(usize),
     /// The list of changed files, but none of them.
     Diff,
+    /// Where a session can be started.
+    New,
+}
+
+/// Something in the question of what to start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpawnHit {
+    Agent(usize),
+    Resume,
+    Field(crate::spawn::Field),
+    Directory(usize),
 }
 
 pub fn draw(frame: &mut Frame, app: &App) {
@@ -105,7 +120,28 @@ pub fn hit(app: &App, screen: Rect, place: Position) -> Option<Hit> {
         _ if at.details.is_some_and(|d| d.contains(place)) => {
             details::hit(at.details?, app, place).map(Hit::File)
         }
-        _ => fleet::hit(at.fleet, app, place).map(Hit::Session),
+        _ => fleet::hit(at.fleet, app, place),
+    }
+}
+
+/// Where the selected session's own screen is drawn, if it is.
+pub fn screen_area(app: &App, screen: Rect) -> Option<Rect> {
+    if app.zoomed() {
+        return Some(below_bar(screen));
+    }
+    match app.mode() {
+        Mode::Files(_) | Mode::Timeline(_) => None,
+        _ if app.in_wall() => None,
+        _ => areas(screen).terminal.map(inside),
+    }
+}
+
+/// The whole screen but for the line that says how to get back.
+fn below_bar(area: Rect) -> Rect {
+    Rect {
+        y: area.y + area.height.min(1),
+        height: area.height.saturating_sub(1),
+        ..area
     }
 }
 
@@ -239,17 +275,19 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     let keys: &[(&str, &str)] = match app.mode() {
         Mode::Spawn(_) => &[
             ("type", "to filter"),
-            ("↑↓", "directory"),
-            ("←→", "agent"),
-            ("Tab", "edit command"),
-            ("^R", "continue last session"),
             ("⏎", "start"),
             ("Esc", "cancel"),
+            ("↑↓", "directory"),
+            ("←→", "agent"),
+            ("Tab", "complete a path, edit command"),
+            ("^R", "continue last session"),
         ],
         Mode::Confirm(_) => &[("y", "yes"), ("any other key", "no")],
         Mode::Focus(_) => &[
             ("^]", "back to the fleet"),
+            ("^\\", "next that needs you"),
             ("⇧PgUp ⇧PgDn", "scroll"),
+            ("drag", "copy"),
             ("everything else", "goes to the agent"),
         ],
         Mode::Filter => &[("type", "to filter"), ("⏎", "keep"), ("Esc", "clear")],
@@ -398,7 +436,11 @@ fn draw_zoomed(frame: &mut Frame, app: &App) {
     }
     if others > 0 {
         let text = format!("  ● {others} more need you");
-        right.push(vec![Span::styled(text, theme.alert())]);
+        right.push(vec![
+            Span::styled(text, theme.alert()),
+            Span::styled("  ^\\", theme.accent()),
+            Span::styled(" next", theme.faint()),
+        ]);
     }
     right.push(vec![
         Span::styled("  ^]", theme.accent()),
@@ -406,19 +448,17 @@ fn draw_zoomed(frame: &mut Frame, app: &App) {
     ]);
     frame.render_widget(spread(left, right, area.width), bar);
 
-    let body = Rect {
-        y: area.y + bar.height.min(area.height),
-        height: area.height.saturating_sub(1),
-        ..area
-    };
-    draw_screen(frame, body, app, row.as_ref(), true);
+    draw_screen(frame, below_bar(area), app, row.as_ref(), true);
 }
 
 /// A session's own screen, or why there is none to show.
 fn draw_screen(frame: &mut Frame, area: Rect, app: &App, row: Option<&Row>, typing: bool) {
     let theme = app.theme();
     let message = match row {
-        None if app.fleet().is_empty() => "Press n to start an agent.",
+        None if app.fleet().is_empty() => {
+            let key = app.keys().hint(&Command::New);
+            &format!("Press {key} to start an agent.")
+        }
         None => "No session selected.",
         Some(row) if app.pane_lost(&row.key) => "This pane has closed.",
         Some(row) => {
@@ -427,7 +467,24 @@ fn draw_screen(frame: &mut Frame, area: Rect, app: &App, row: Option<&Row>, typi
                 // which is what it chose its colours for.
                 frame.render_widget(Clear, area);
                 frame.render_widget(Block::new().style(Style::reset()), area);
-                let cursor = terminal::draw(&grid, area, frame.buffer_mut());
+                let marked = app
+                    .marked()
+                    .filter(|m| m.key == row.key && m.stage != Stage::Pressed);
+                let buf = frame.buffer_mut();
+                let cursor = match marked {
+                    Some(m) if m.stage == Stage::Dragging => {
+                        terminal::draw(&m.screen, area, buf);
+                        terminal::mark(&m.screen, area, buf, m.span());
+                        None
+                    }
+                    marked => grid.read(|screen| {
+                        let cursor = terminal::draw(screen, area, buf);
+                        if let Some(m) = marked.filter(|m| m.holds(screen)) {
+                            terminal::mark(screen, area, buf, m.span());
+                        }
+                        cursor
+                    }),
+                };
                 if typing
                     && app.back() == 0
                     && let Some(cursor) = cursor

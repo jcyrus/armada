@@ -45,9 +45,12 @@ pub struct Mouse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseAction {
     Click,
+    /// Moving with the button held.
+    Drag,
+    Release,
     WheelUp,
     WheelDown,
-    /// Letting go, and buttons Armada has no use for.
+    /// Buttons Armada has no use for.
     Other,
 }
 
@@ -230,6 +233,8 @@ fn mouse(report: &[u8]) -> Option<Mouse> {
         // Shift, Alt and Ctrl are bits 4, 8 and 16, and change nothing here.
         action: match button & !0b1_1100 {
             0 if pressed => MouseAction::Click,
+            0 => MouseAction::Release,
+            32 if pressed => MouseAction::Drag,
             64 => MouseAction::WheelUp,
             65 => MouseAction::WheelDown,
             _ => MouseAction::Other,
@@ -383,7 +388,9 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!(what(b"\x1b[<0;1;1M"), (MouseAction::Click, 0, 0));
-        assert_eq!(what(b"\x1b[<0;12;3m"), (MouseAction::Other, 11, 2));
+        assert_eq!(what(b"\x1b[<0;12;3m"), (MouseAction::Release, 11, 2));
+        assert_eq!(what(b"\x1b[<32;12;3M"), (MouseAction::Drag, 11, 2));
+        assert_eq!(what(b"\x1b[<34;12;3M"), (MouseAction::Other, 11, 2));
         assert_eq!(what(b"\x1b[<68;200;40M"), (MouseAction::WheelUp, 199, 39));
         assert_eq!(what(b"\x1b[<65;1;1M"), (MouseAction::WheelDown, 0, 0));
         assert_eq!(keys(b"\x1b[<0;1M"), vec![Key::Other]);
