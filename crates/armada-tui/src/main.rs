@@ -89,7 +89,8 @@ KEYS, unless config.toml says otherwise:
     m         turn the mouse off or on, to have the terminal's own selection
     ?         every key, on screen
     x         stop the selected session, after asking
-    d         dismiss a finished session from the list
+    d         dismiss a finished session from the list; asks whether to remove
+              its worktree, if no work would be lost
     q, ^C     quit; sessions keep running
     Q         stop every session Armada started, and quit
 

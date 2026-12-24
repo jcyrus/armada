@@ -50,12 +50,15 @@ agents in one project do not edit the same files. Name its branch, or leave that
 `claude-1`. It starts from the last commit: changes you have not committed, and files Git ignores,
 such as `.env` or `node_modules`, are not in it.
 
-Worktrees are kept in `~/.armada/worktrees`. Armada never removes one, since it cannot know whether
-you still want the work. When you are done with it, from the project itself:
+Worktrees are kept in `~/.armada/worktrees`. When you dismiss a finished session with `d`, Armada asks
+whether to remove its worktree and branch too, but only if everything in it is committed and every
+commit is also on another branch, a tag or a remote. Otherwise the worktree stays, and Armada says
+what would have been lost. A branch that was squashed when it was merged counts as such: its commits
+are nowhere else. To remove a worktree yourself, from the project itself:
 
 ```bash
 git worktree remove ~/.armada/worktrees/armada-claude-1
-git branch -d claude-1          # refuses if the branch has not been merged
+git branch -d claude-1          # refuses if it has not been merged; -D insists
 ```
 
 ### Copying text

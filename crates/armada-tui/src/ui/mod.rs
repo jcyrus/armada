@@ -284,6 +284,11 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("^W", "worktree"),
             ("^R", "continue last session"),
         ],
+        Mode::Confirm(crate::app::Confirm::Dismiss(_)) => &[
+            ("y", "dismiss and remove"),
+            ("n", "dismiss only"),
+            ("any other key", "neither"),
+        ],
         Mode::Confirm(_) => &[("y", "yes"), ("any other key", "no")],
         Mode::Focus(_) => &[
             ("^]", "back to the fleet"),
