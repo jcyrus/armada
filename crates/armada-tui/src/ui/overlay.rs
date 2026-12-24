@@ -203,6 +203,8 @@ struct SpawnAreas {
     resume: Rect,
     run: Rect,
     dir: Rect,
+    worktree: Rect,
+    branch: Rect,
     list: Rect,
     /// The first directory shown.
     top: usize,
@@ -210,10 +212,13 @@ struct SpawnAreas {
 
 const WITH: &str = "with ";
 const RESUME: &str = "[ ] continue last session";
+const GIT: &str = "git  ";
+const WORKTREE: &str = "[ ] new worktree";
 
 fn spawn_areas(area: Rect, prompt: &SpawnPrompt) -> SpawnAreas {
     let all = centred(area, 84, area.height * 6 / 10);
-    let [with, run, dir, _, list] = Layout::vertical([
+    let [with, run, dir, git, _, list] = Layout::vertical([
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -239,6 +244,12 @@ fn spawn_areas(area: Rect, prompt: &SpawnPrompt) -> SpawnAreas {
     } else {
         0
     });
+    let [_, worktree, branch] = Layout::horizontal([
+        Constraint::Length(GIT.width() as u16),
+        Constraint::Length(WORKTREE.width() as u16),
+        Constraint::Min(0),
+    ])
+    .areas(git);
     let n = prompt.visible().len();
     SpawnAreas {
         all,
@@ -246,6 +257,8 @@ fn spawn_areas(area: Rect, prompt: &SpawnPrompt) -> SpawnAreas {
         resume,
         run,
         dir,
+        worktree,
+        branch,
         list,
         top: scrolled_to(prompt.selected_index(), n, list.height.into()),
     }
@@ -261,10 +274,15 @@ pub fn spawn_hit(area: Rect, prompt: &SpawnPrompt, place: Position) -> Option<Sp
         let i = at.top + usize::from(place.y - at.list.y);
         return (i < prompt.visible().len()).then_some(SpawnHit::Directory(i));
     }
+    if at.branch.contains(place) && prompt.worktree().is_none() {
+        return None;
+    }
     [
         (at.resume, SpawnHit::Resume),
         (at.run, SpawnHit::Field(Field::Command)),
         (at.dir, SpawnHit::Field(Field::Directory)),
+        (at.worktree, SpawnHit::Worktree),
+        (at.branch, SpawnHit::Field(Field::Branch)),
     ]
     .into_iter()
     .find_map(|(at, hit)| at.contains(place).then_some(hit))
@@ -289,12 +307,14 @@ fn spawn(frame: &mut Frame, area: Rect, app: &App, prompt: &SpawnPrompt) {
         };
         frame.render_widget(Line::styled(format!(" {agent} "), style), at);
     }
-    let (resume, style) = if prompt.resumes() {
-        (RESUME.replace("[ ]", "[x]"), theme.strong())
-    } else {
-        (RESUME.to_string(), theme.faint())
+    let choice = |text: &str, on: bool| {
+        if on {
+            Line::styled(text.replace("[ ]", "[x]"), theme.strong())
+        } else {
+            Line::styled(text.to_string(), theme.faint())
+        }
     };
-    frame.render_widget(Line::styled(resume, style), at.resume);
+    frame.render_widget(choice(RESUME, prompt.resumes()), at.resume);
 
     let field = |name, text: &str, which| {
         let active = prompt.field() == which;
@@ -314,6 +334,29 @@ fn spawn(frame: &mut Frame, area: Rect, app: &App, prompt: &SpawnPrompt) {
         ));
     }
     frame.render_widget(typed, dir);
+
+    let label = Rect {
+        x: inner.x,
+        width: at.worktree.x.saturating_sub(inner.x),
+        ..at.worktree
+    };
+    frame.render_widget(Line::styled(GIT, theme.faint()), label);
+    let branch = match prompt.worktree() {
+        Some(name) => {
+            let mut line = field(" on branch ", name, Field::Branch);
+            if name.is_empty() {
+                let hint = " a new name, or empty for one like claude-1";
+                line.push_span(Span::styled(hint, theme.faint()));
+            }
+            line
+        }
+        None if prompt.can_branch() => {
+            Line::styled(" ^W, apart from other agents' edits", theme.faint())
+        }
+        None => Line::styled(", only in a Git repository", theme.faint()),
+    };
+    frame.render_widget(choice(WORKTREE, prompt.worktree().is_some()), at.worktree);
+    frame.render_widget(branch, at.branch);
 
     let visible = prompt.visible();
     let (width, height) = (usize::from(list.width), usize::from(list.height));

@@ -512,6 +512,55 @@ fn a_session_started_from_a_path_takes_keys_at_once_and_its_text_can_be_copied()
 }
 
 #[test]
+fn a_session_can_have_a_worktree_of_its_own() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.dir.join("Projects/demo");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-C"])
+            .arg(&project)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-qm", "one", "--allow-empty"]);
+
+    let mut c = sandbox.cockpit();
+    let open = |c: &mut Cockpit, branch: &str| {
+        c.keys(b"n");
+        c.expect("START A");
+        c.keys(b"\t\x7f\x7f\x7f\x7f\x7f\x7fsh\x17");
+        c.keys(branch.as_bytes());
+        c.expect(&format!("on branch {branch}"));
+        c.keys(b"\r");
+    };
+    for (branch, named) in [("tide", "tide"), ("", "sh-1")] {
+        open(&mut c, branch);
+        c.expect("back to the fleet");
+        c.keys(b"clear; git branch --show-current; echo at-$((40+2))\r");
+        c.expect("at-42");
+        c.expect(&format!("demo-{named}"));
+        c.expect(named);
+        assert!(
+            sandbox
+                .dir
+                .join(".armada/worktrees")
+                .join(format!("demo-{named}/.git"))
+                .exists()
+        );
+        c.keys(STEP_OUT);
+        c.expect("? help");
+    }
+    open(&mut c, "tide");
+    c.expect("there is already a branch tide");
+    c.expect("2 agents");
+    c.quits(b"q");
+}
+
+#[test]
 fn settings_apply_while_the_cockpit_runs_and_a_mistake_is_said() {
     let sandbox = Sandbox::new();
     let file = sandbox.dir.join(".armada/config.toml");

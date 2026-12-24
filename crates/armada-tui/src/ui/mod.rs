@@ -57,6 +57,7 @@ pub enum Hit {
 pub enum SpawnHit {
     Agent(usize),
     Resume,
+    Worktree,
     Field(crate::spawn::Field),
     Directory(usize),
 }
@@ -280,6 +281,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("↑↓", "directory"),
             ("←→", "agent"),
             ("Tab", "complete a path, edit command"),
+            ("^W", "worktree"),
             ("^R", "continue last session"),
         ],
         Mode::Confirm(_) => &[("y", "yes"), ("any other key", "no")],

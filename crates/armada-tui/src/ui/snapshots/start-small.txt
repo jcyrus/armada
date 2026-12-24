@@ -5,11 +5,11 @@
 │ with  claude   codex   agy   zsh  [ ] continue last session                  │
 │ run  claude                                                                  │
 │ dir  ▏ part of a name, or a path from / or ~                                 │
+│ git  [ ] new worktree ^W, apart from other agents' edits                     │
 │                                                                              │
 │ ▌ /work/reef                                                                 │
 │   /work/harbour                                                              │
 │   /work/lagoon/deep                                                          │
-│                                                                              │
 │                                                                              │
 │                                                                              │
 │                                                                              │

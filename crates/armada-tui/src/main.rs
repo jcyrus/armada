@@ -32,6 +32,7 @@ mod survey;
 mod terminal;
 mod timeline;
 mod ui;
+mod worktree;
 
 use std::process::ExitCode;
 
@@ -71,7 +72,8 @@ OPTIONS:
     -V, --version   Show version
 
 KEYS, unless config.toml says otherwise:
-    n         start a session (pick an agent and a directory, or type a path)
+    n         start a session (pick an agent and a directory, or type a path;
+              Ctrl-W gives it a Git worktree of its own)
     N         start another in the selected session's directory
     j / k     move the selection
     Enter     type into the selected session; Ctrl-] steps back out, and
