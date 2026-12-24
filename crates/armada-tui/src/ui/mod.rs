@@ -53,6 +53,8 @@ pub enum Hit {
     Diff,
     /// Where a session can be started.
     New,
+    /// What takes the finished sessions off the list.
+    Ended,
 }
 
 /// Something in the question of what to start.
@@ -297,7 +299,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     let key = |command| app.keys().hint(&command);
-    let fleet_keys;
+    let mut fleet_keys;
     let keys: &[(&str, &str)] = match app.mode() {
         Mode::Spawn(_) => &[
             ("type", "to filter"),
@@ -367,6 +369,11 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
                 (key(Command::Filter), "filter"),
                 (key(Command::Palette), "find"),
             ];
+            // There is nothing to type into.
+            let ended = app.fleet().selected_row().map(|row| row.standing);
+            if ended == Some(Standing::Ended) {
+                fleet_keys.splice(..2, [(key(Command::Dismiss), "dismiss")]);
+            }
             &fleet_keys
         }
     };

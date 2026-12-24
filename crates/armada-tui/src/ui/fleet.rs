@@ -27,6 +27,14 @@ fn new_at(area: Rect, app: &App) -> Option<Rect> {
     })
 }
 
+/// What takes finished sessions off the list when clicked, at the end of their
+/// heading.
+const CLEAR: &str = "clear ";
+
+fn clear_width(app: &App) -> usize {
+    CLEAR.width() + app.keys().hint(&Command::DismissEnded).width() + 1
+}
+
 /// One line of the list.
 enum Entry<'a> {
     Heading(Standing, usize),
@@ -158,10 +166,18 @@ fn line<'a>(app: &App, entry: &Entry<'a>, width: usize) -> Line<'a> {
                 Standing::Idle => ("IDLE", theme.faint()),
                 Standing::Ended => ("ENDED", theme.faint()),
             };
-            Line::from(vec![
+            let mut line = Line::from(vec![
                 Span::styled(format!(" {name} "), style),
                 Span::styled(n.to_string(), theme.faint()),
-            ])
+            ]);
+            let clear = clear_width(app);
+            if *standing == Standing::Ended && line.width() + clear < width {
+                let key = app.keys().hint(&Command::DismissEnded);
+                line.push_span(" ".repeat(width - line.width() - clear));
+                line.push_span(Span::styled(CLEAR, theme.faint()));
+                line.push_span(Span::styled(format!("{key} "), theme.accent()));
+            }
+            line
         }
         Entry::Name(row) => {
             let chosen = selected(row);
@@ -225,6 +241,11 @@ pub fn hit(area: Rect, app: &App, place: Position) -> Option<Hit> {
     let top = top(&entries, app.fleet().selection(), height);
     match entries.get(top + usize::from(place.y - inner.y))? {
         Entry::Name(row) | Entry::Summary(row) => Some(Hit::Session(row.key.clone())),
+        Entry::Heading(Standing::Ended, _)
+            if usize::from(inner.right() - place.x) <= clear_width(app) =>
+        {
+            Some(Hit::Ended)
+        }
         _ => None,
     }
 }

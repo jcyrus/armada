@@ -732,21 +732,22 @@ impl App {
         if let Mode::Focus(target) = &self.mode {
             let over = if Some(target) != selection.as_ref() {
                 // Never let keystrokes meant for one agent reach another.
-                Some("that session is gone")
+                Some("that session is gone".to_string())
             } else if self.pane_lost(target) {
-                Some("that pane has closed")
+                Some("that pane has closed".into())
             } else {
                 let exited = |s: &crate::fleet::Session| {
                     matches!(s.state(), crate::fleet::SessionState::Exited(_))
                 };
+                let dismiss = self.keys().hint(&Command::Dismiss);
                 self.fleet
                     .selected()
                     .is_some_and(exited)
-                    .then_some("the agent has exited")
+                    .then(|| format!("the agent has exited; {dismiss} takes it off the list"))
             };
             if let Some(why) = over {
                 self.step_out();
-                self.status = Some(why.into());
+                self.status = Some(why);
             }
         }
 
@@ -1351,6 +1352,27 @@ impl App {
         });
     }
 
+    /// Take every finished session off the list. Worktrees stay, as each would
+    /// need a question of its own.
+    fn dismiss_ended(&mut self) {
+        let home = worktree::home();
+        let dirs = self.fleet.dismiss_ended();
+        let trees: std::collections::BTreeSet<_> = dirs
+            .iter()
+            .filter_map(|dir| worktree::around(dir, home.as_deref()?))
+            .collect();
+        let gone = match dirs.len() {
+            0 => "no finished sessions to dismiss".into(),
+            1 => "dismissed 1 session".into(),
+            n => format!("dismissed {n} sessions"),
+        };
+        self.status = Some(match trees.len() {
+            0 => gone,
+            1 => format!("{gone}; its worktree stays in ~/.armada/worktrees"),
+            n => format!("{gone}; {n} worktrees stay in ~/.armada/worktrees"),
+        });
+    }
+
     fn on_inspected(&mut self, key: Selection, label: String, found: Result<Spent, String>) {
         // A question must not come up under keys meant for something else.
         if !matches!(self.mode, Mode::Fleet) || self.fleet.selection() != Some(&key) {
@@ -1696,6 +1718,7 @@ impl App {
                     self.dismiss();
                 }
             }
+            Command::DismissEnded => self.dismiss_ended(),
             Command::Type => self.focus(false),
             Command::Zoom => self.focus(true),
             Command::Shell => self.open_shell(false),
@@ -1839,6 +1862,12 @@ impl App {
                     self.step_out();
                 }
                 self.ask_what_to_start(None);
+            }
+            Hit::Ended => {
+                if self.is_typing() {
+                    self.step_out();
+                }
+                self.dismiss_ended();
             }
             Hit::Event(i) => {
                 if self.is_typing() {

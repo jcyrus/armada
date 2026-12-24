@@ -192,9 +192,12 @@ fn find(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
 fn help(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     let wide = area.width >= 90;
-    // There the shell always has the whole screen, and there is less room.
-    let needless =
-        |c: &Command| matches!(c, Command::HideShell | Command::ZoomShell | Command::Help);
+    // There the shell always has the whole screen, and there is less room. The
+    // list itself says how to clear what has ended.
+    let needless = |c: &Command| {
+        use Command::{DismissEnded, Help, HideShell, ZoomShell};
+        matches!(c, HideShell | ZoomShell | DismissEnded | Help)
+    };
     let mut lines: Vec<Line> = app
         .keys()
         .listed()

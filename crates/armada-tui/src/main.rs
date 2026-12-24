@@ -96,6 +96,7 @@ KEYS, unless config.toml says otherwise:
     x         stop the selected session, after asking
     d         dismiss a finished session from the list; asks whether to remove
               its worktree, if no work would be lost
+    D         dismiss every finished session; their worktrees stay
     q, ^C     quit; sessions keep running
     Q         stop every session Armada started, and the shell, and quit
 

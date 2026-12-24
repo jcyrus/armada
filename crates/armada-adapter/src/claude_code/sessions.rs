@@ -164,6 +164,13 @@ pub fn discover_in(dir: &Path, is_alive: impl Fn(i32) -> bool) -> Vec<ExternalSe
 fn parse(text: &str) -> Option<ExternalSession> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
 
+    // Claude Code keeps processes warm for background sessions to come, and
+    // registers them like any other. Nobody has started anything in one until
+    // this mark is gone.
+    if v.get("spare").and_then(serde_json::Value::as_bool) == Some(true) {
+        return None;
+    }
+
     let pid = v.get("pid")?.as_i64()? as i32;
     let session_id = v.get("sessionId")?.as_str()?.to_string();
     let cwd = PathBuf::from(v.get("cwd")?.as_str()?);
@@ -271,6 +278,18 @@ mod tests {
         let found = discover_in(&d.0, |pid| pid == 111);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].session_id, "alive");
+    }
+
+    #[test]
+    fn a_spare_process_is_not_a_session_until_it_is_used() {
+        let d = Dir::new("spare");
+        let entry = |spare: &str| {
+            format!(r#"{{"pid":111,"sessionId":"aaa","cwd":"/x","kind":"bg"{spare}}}"#)
+        };
+        d.write("1.json", &entry(r#","spare":true"#));
+        assert!(discover_in(&d.0, |_| true).is_empty());
+        d.write("1.json", &entry(""));
+        assert_eq!(discover_in(&d.0, |_| true).len(), 1);
     }
 
     #[test]
