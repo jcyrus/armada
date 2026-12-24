@@ -287,6 +287,12 @@ fn every_other_screen() {
         worktree: Spent::staged("/trees/reef-claude-1", "claude-1", &ignored),
     })));
     matches("dismiss", &app, USUAL);
+
+    let mut app = staged(USUAL);
+    keys(&mut app, b"q");
+    matches("quit", &app, USUAL);
+    keys(&mut app, b"n");
+    assert!(matches!(app.mode(), Mode::Fleet), "anything but yes stays");
 }
 
 /// Give it a shell, with something in it.

@@ -58,25 +58,37 @@ fn confirm(frame: &mut Frame, area: Rect, app: &App, what: &Confirm) {
             (n, true) => format!("Stop all {n} running, and the shell, and quit?"),
             (n, false) => format!("Stop all {n} running and quit?"),
         },
-        Confirm::Quit => format!(
-            "Quit? {} running without tmux will stop.",
-            app.bound_to_cockpit()
-        ),
+        Confirm::Quit => "Quit Armada?".into(),
     };
-    // Somebody may be looking at that one in a window of its own.
+    let bound = app.bound_to_cockpit();
     let caution = match what {
+        // Somebody may be looking at that one in a window of its own.
         Confirm::End(ending) if ending.working => {
-            "Not started by Armada, and it is working right now."
+            "Not started by Armada, and it is working right now.".into()
         }
-        Confirm::End(_) => "Not started by Armada. It closes in its own terminal.",
-        _ => "",
+        Confirm::End(_) => "Not started by Armada. It closes in its own terminal.".into(),
+        Confirm::Quit if bound > 0 => format!("{bound} running without tmux will stop."),
+        Confirm::Quit => match fleet.running() {
+            0 => "Nothing will stop.".into(),
+            1 => "Your session keeps running.".into(),
+            n => format!("Your {n} sessions keep running."),
+        },
+        _ => String::new(),
     };
+    let alarming = *what == Confirm::Quit && bound > 0;
     let width = question.width().max(caution.width()) as u16 + 6;
     let inner = open(frame, app, centred(area, width.max(36), 5), "SURE?");
     frame.render_widget(
         Paragraph::new(vec![
             Line::styled(question, theme.strong()),
-            Line::styled(caution, theme.text()),
+            Line::styled(
+                caution,
+                if alarming {
+                    theme.alert()
+                } else {
+                    theme.text()
+                },
+            ),
             Line::from(vec![
                 Span::styled("y", theme.accent()),
                 Span::styled(" yes     ", theme.faint()),

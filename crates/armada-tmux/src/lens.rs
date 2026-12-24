@@ -211,7 +211,7 @@ struct Picture {
 }
 
 const FORMAT: &str = "#{pane_width} #{pane_height} #{cursor_x} #{cursor_y} #{cursor_flag} \
-    #{history_size}";
+    #{history_size} #{mouse_any_flag} #{mouse_sgr_flag}";
 
 /// Printed after each picture, to tell where the next begins.
 const END: &str = ">>armada-end-of-picture<<";
@@ -276,7 +276,7 @@ fn develop(lines: &[&[u8]], back: usize) -> Option<Picture> {
     let (head, screen) = lines.split_first()?;
     let head = std::str::from_utf8(head).ok()?;
     let fields: Vec<usize> = head.split(' ').filter_map(|f| f.parse().ok()).collect();
-    let [width, height, x, y, cursor, history] = fields[..] else {
+    let [width, height, x, y, cursor, history, mouse, sgr] = fields[..] else {
         return None;
     };
     let oldest = back > history;
@@ -295,6 +295,13 @@ fn develop(lines: &[&[u8]], back: usize) -> Option<Picture> {
         bytes.extend_from_slice(b"\x1b[?25l");
     } else {
         bytes.extend_from_slice(format!("\x1b[{};{}H", y + 1, x + 1).as_bytes());
+    }
+    // Whoever shows the picture has to know that the program wants the mouse.
+    if mouse != 0 {
+        bytes.extend_from_slice(b"\x1b[?1000h");
+    }
+    if sgr != 0 {
+        bytes.extend_from_slice(b"\x1b[?1006h");
     }
     Some(Picture {
         geometry: Geometry::new(
