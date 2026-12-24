@@ -76,7 +76,13 @@ fn a_session_without_a_command_is_not_listed_and_goes_when_it_ends() {
         .unwrap();
     let names: Vec<String> = f.server.hosted().into_iter().map(|h| h.name).collect();
     assert_eq!(names, ["agent"]);
-    assert!(f.server.tty("shell").is_some_and(|t| t.starts_with("/dev/")));
+    assert!(
+        f.server
+            .tty("shell")
+            .is_some_and(|t| t.starts_with("/dev/"))
+    );
+    assert!(f.server.is_in(&format!("/tmp/tmux-1/{},12,0", f.name)));
+    assert!(!f.server.is_in("/tmp/tmux-1/default,12,0") && !f.server.is_in(""));
     assert_eq!(f.server.tty("shel"), None, "only by its whole name");
 
     let mut client = Vessel::spawn_with_grid(f.server.client("shell", Geometry::new(60, 6)))

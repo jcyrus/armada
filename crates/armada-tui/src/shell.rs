@@ -39,9 +39,8 @@ impl Shell {
         let spec = match &server {
             Some(server) => {
                 if !is_running(server) {
-                    // Armada's server is not the one that `tmux` should mean in
-                    // here: `kill-server` would take every agent with it.
-                    let argv = ["-u", "TMUX", "-u", "TMUX_PANE", &program, "-l"];
+                    let tmux = format!("TMUX={}", users_tmux(server));
+                    let argv = ["-u", "TMUX_PANE", &tmux, &program, "-l"];
                     server
                         .start(&NewSession {
                             name: NAME,
@@ -126,6 +125,23 @@ impl Shell {
             back: self.back,
         })
     }
+}
+
+/// What `$TMUX` is to be in the shell: the operator's own server.
+///
+/// Not Armada's, as `tmux kill-server` would take every agent with it. Nor
+/// nothing, as many a `.zshrc` starts tmux unless it is in one already.
+fn users_tmux(own: &Server) -> String {
+    use std::os::unix::fs::MetadataExt;
+
+    let here = std::env::var("TMUX").unwrap_or_default();
+    if !here.is_empty() && !own.is_in(&here) {
+        return here;
+    }
+    let dir = std::env::var("TMUX_TMPDIR").unwrap_or_else(|_| "/tmp".into());
+    let home = std::env::var_os("HOME").and_then(|home| std::fs::metadata(home).ok());
+    let uid = home.map_or(0, |home| home.uid());
+    format!("{dir}/tmux-{uid}/default,0,0")
 }
 
 /// Whether there is a shell, whichever cockpit started it.

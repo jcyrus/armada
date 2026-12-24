@@ -17,6 +17,8 @@ start sessions of its own, and it finds the ones you started elsewhere.
   for sessions it started and for ones already in your tmux. Drag over one to copy text.
 - **The whole picture:** full screen shows the fleet, the selected terminal, its details and changed
   files, and a timeline of what every agent did. `w` shows every terminal at once.
+- **A shell of your own:** `s` opens one below the fleet, in the timeline's place. It stays put as you
+  move between sessions.
 - **Changed files:** what is modified in the session's repository, with diffs. Files the agent
   edited itself are marked `◆`; Git is read without taking its lock.
 - **Activity:** tools, skills, MCP servers, model and token use, read from each agent's own
@@ -33,6 +35,7 @@ start sessions of its own, and it finds the ones you started elsewhere.
 | `Ctrl-\` | while typing: go on to the next session that needs you |
 | `g` | go to the next session that needs you |
 | `w` `f` `t` `i` | every terminal, changed files, timeline, details |
+| `s` `S` `Z` | type into your shell, put it away, or have it on the whole screen |
 | `/`, `Ctrl-P` | filter the fleet, or find any session or command |
 | `n` `N` `x` | start a session, start another in the same directory, stop one |
 | `?` | all the keys |
@@ -61,6 +64,16 @@ git worktree remove ~/.armada/worktrees/armada-claude-1
 git branch -d claude-1          # refuses if it has not been merged; -D insists
 ```
 
+### Your shell
+
+Press `s` for a shell in the timeline's place. It starts in the selected session's directory and there is
+one for the whole cockpit. `Ctrl-]` steps back out, `S` brings the timeline back while the shell goes on
+running, and `exit` ends it. It has six rows, so that opening it never disturbs an agent's screen; `Z`
+gives it the whole one. Below 90 columns or 36 rows it always has that.
+
+It runs on Armada's own tmux server and outlives the cockpit as agents do, but `tmux` typed in it means
+your server, not Armada's. `Q` stops it along with the agents, after asking.
+
 ### Copying text
 
 Drag over a terminal. The text is copied when you let go, while typing as well as from the fleet, and
@@ -75,6 +88,9 @@ Press `m` to hand the mouse back to your terminal and use its own selection inst
 The layout follows the size of the window: below 90 columns one pane at a time, from 90 the fleet
 beside a terminal, from 180 the details as well, and from 36 rows the timeline underneath. Colours
 fall back to 256 where there is no truecolor, and `NO_COLOR` is respected.
+
+Armada sits on your terminal's own background and fits its colours to it. Where that is light, or the
+terminal does not say, it is navy; `background = "#08121f"` under `[theme]` makes it so everywhere.
 
 ![Every agent's terminal at once](docs/wall.svg)
 

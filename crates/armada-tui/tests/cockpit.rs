@@ -263,8 +263,8 @@ fn the_shell_is_typed_into_put_away_and_outlives_the_cockpit() {
     c.expect("SHELL");
     c.expect_gone("TIMELINE");
     // `q` is the shell's, `tmux` is not Armada's, and it has the strip's size.
-    c.keys(b"echo q-$((40+2)) \"[$TMUX]\"; stty size\r");
-    c.expect("q-42 []");
+    c.keys(b"echo q-$((40+2)) ${TMUX##*/}; stty size\r");
+    c.expect("q-42 user.sock,1,0");
     c.expect(&format!("6 {}", COLS - 2));
     assert!(
         c.grid.contents().contains("No agents yet"),
@@ -273,12 +273,12 @@ fn the_shell_is_typed_into_put_away_and_outlives_the_cockpit() {
 
     c.keys(STEP_OUT);
     c.expect("? help");
-    c.expect("q-42 []");
+    c.expect("q-42 user.sock");
     c.keys(b"S");
     c.expect("TIMELINE");
     c.expect_gone("q-42");
     c.keys(b"Z");
-    c.expect("q-42 []");
+    c.expect("q-42 user.sock");
     c.expect_gone("FLEET");
     c.keys(b"clear; stty size\r");
     c.expect(&format!("39 {COLS}"));

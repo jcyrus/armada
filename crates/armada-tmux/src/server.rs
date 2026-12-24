@@ -97,6 +97,13 @@ impl Server {
         Self { select: Vec::new() }
     }
 
+    /// Whether `$TMUX`, as given, is of a pane on this server.
+    pub fn is_in(&self, tmux: &str) -> bool {
+        let socket = tmux.split(',').next().map(Path::new);
+        let name = socket.and_then(Path::file_name);
+        name.is_some() && self.select.get(1).map(OsString::as_os_str) == name
+    }
+
     pub(crate) fn command(&self) -> Command {
         let mut command = Command::new("tmux");
         // `-u`: the output is parsed here, not shown, so UTF-8 whatever the
@@ -185,7 +192,15 @@ impl Server {
             args.extend([";", "set-option", "-t", &target, key, value]);
         }
         if !new.stays {
-            args.extend([";", "set-option", "-w", "-t", &target, "remain-on-exit", "off"]);
+            args.extend([
+                ";",
+                "set-option",
+                "-w",
+                "-t",
+                &target,
+                "remain-on-exit",
+                "off",
+            ]);
         }
         self.run(&args).map(drop)
     }
