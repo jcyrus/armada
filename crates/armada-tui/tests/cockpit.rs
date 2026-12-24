@@ -291,7 +291,8 @@ fn the_shell_is_typed_into_put_away_and_outlives_the_cockpit() {
     c.expect(&format!("39 {COLS}"));
     // What has scrolled away can be read again.
     c.keys(b"clear; seq 100 140\r");
-    c.expect("140");
+    // Not 140, which the command itself has in it.
+    c.expect("139");
     c.expect_gone("112");
     for _ in 0..8 {
         c.keys(b"\x1b[5;2~");
