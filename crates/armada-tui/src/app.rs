@@ -261,7 +261,8 @@ impl App {
         // endpoint cannot be bound the cockpit still runs — it just goes back
         // to inferring, and says so by rendering everything dim.
         app.hooks = bind_hooks(&app.waker);
-        if let (Some(server), Some(binary)) = (&app.hooks, hook_binary()) {
+        if let (Some(server), Some(binary)) = (&app.hooks, crate::install::hook_binary_path().ok())
+        {
             app.fleet
                 .set_hook_endpoint(binary, server.socket_path().to_path_buf());
         }
@@ -2054,13 +2055,6 @@ fn for_pane(event: &Input) -> KeyInput {
         Key::Paste(text) => return KeyInput::Paste(text.clone()),
         _ => return KeyInput::Raw(event.bytes.clone()),
     })
-}
-
-/// The hook shim, which lives beside the cockpit binary.
-fn hook_binary() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let candidate = exe.parent()?.join("armada-hook");
-    candidate.is_file().then_some(candidate)
 }
 
 /// Discard the renderer's idea of what is on screen and repaint everything.

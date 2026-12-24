@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "armada-adapter"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "rustix",
  "serde_json",
@@ -42,21 +42,21 @@ dependencies = [
 
 [[package]]
 name = "armada-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "armada-hook"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "armada-pty"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "armada-core",
  "portable-pty",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "armada-run"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "armada-pty",
  "crossterm",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "armada-tmux"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "armada-core",
  "armada-pty",
@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "armada-tui"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "armada-adapter",
  "armada-core",
