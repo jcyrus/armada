@@ -364,3 +364,33 @@ fn a_session_is_found_by_name_and_mouse_reports_never_reach_it() {
     c.expect("FLEET");
     c.quits(b"q");
 }
+
+#[test]
+fn settings_apply_while_the_cockpit_runs_and_a_mistake_is_said() {
+    let sandbox = Sandbox::new();
+    let file = sandbox.dir.join(".armada/config.toml");
+    let armada = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_armada"))
+            .args(args)
+            .env("HOME", &sandbox.dir)
+            .output()
+            .unwrap()
+    };
+    assert!(armada(&["config", "init"]).status.success());
+    assert!(!armada(&["config", "init"]).status.success(), "kept");
+    assert!(armada(&["config"]).status.success());
+
+    let mut c = sandbox.cockpit();
+    c.expect("w wall");
+    std::fs::write(&file, "[keys]\nwall = \"v\"\n").unwrap();
+    c.expect("settings reloaded");
+    c.keys(b"w");
+    c.expect("v wall");
+    std::fs::write(&file, "[keys]\nwall = \"f\"\n").unwrap();
+    c.expect("both wall and files");
+    c.expect("config.toml has a mistake");
+    c.keys(b"\x1b");
+    c.expect("v wall");
+    assert!(!armada(&["config"]).status.success());
+    c.quits(b"q");
+}

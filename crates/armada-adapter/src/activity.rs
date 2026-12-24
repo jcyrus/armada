@@ -81,10 +81,10 @@ impl ToolKind {
             };
         }
 
-        if name == "Skill" {
-            if let Some(skill) = input.get("skill").and_then(|s| s.as_str()) {
-                return Self::Skill(skill.to_string());
-            }
+        if name == "Skill"
+            && let Some(skill) = input.get("skill").and_then(|s| s.as_str())
+        {
+            return Self::Skill(skill.to_string());
         }
 
         Self::Builtin

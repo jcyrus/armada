@@ -14,6 +14,7 @@ use super::theme::Theme;
 use super::{heading, pane, summary};
 use crate::app::App;
 use crate::fleet::{Row, Standing};
+use crate::palette::Command;
 use crate::repo::{Changes, FileChange};
 
 /// Labels are this wide, so that what they label lines up.
@@ -210,7 +211,9 @@ fn draw_files(frame: &mut Frame, area: Rect, app: &App) {
             if lines.len() > room && room > 0 {
                 let more = lines.len() + 1 - room;
                 lines.truncate(room - 1);
-                lines.push(Line::styled(format!("  and {more} more, f"), theme.faint()));
+                let key = app.keys().hint(&Command::Files);
+                let more = format!("  and {more} more, {key}");
+                lines.push(Line::styled(more, theme.faint()));
             }
             if lines.is_empty() {
                 lines.push(Line::styled(nothing(changes), theme.faint()));

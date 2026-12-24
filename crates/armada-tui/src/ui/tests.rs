@@ -377,3 +377,240 @@ fn what_is_clicked_is_what_is_drawn_there() {
     keys(&mut app, b"\x1d");
     assert!(app.in_wall() && !app.zoomed(), "and out leads back");
 }
+
+/// The sessions in the README's pictures: nobody's real ones.
+fn showcase(size: (u16, u16)) -> App {
+    let mut app = App::alone(size, Some(Server::users()));
+    app.stopped_at = Some(noon());
+    let sessions = [
+        ("claude", "tide-tables"),
+        ("codex", "harbour-api"),
+        ("agy", "lighthouse"),
+        ("claude", "kelp-forest"),
+        ("codex", "moorings"),
+        ("agy", "chart-room"),
+    ];
+    let found = sessions.iter().zip(1..).map(|((agent, name), i)| {
+        let mut found = session(agent, name, Place::Pane(format!("%{i}")));
+        found.cwd = Some(PathBuf::from("/work").join(name));
+        found
+    });
+    app.fleet_mut().set_discovered(found.collect());
+    for (_, name) in &sessions[..4] {
+        let mut busy = activity(Phase::Working);
+        busy.edited.clear();
+        busy.edited
+            .insert("/work/tide-tables/src/predict.rs".into());
+        app.fleet_mut().set_activity(name.to_string(), busy);
+    }
+    app.fleet_mut().apply_hook(&HookEvent::Permission {
+        session_id: "tide-tables".into(),
+        tool_name: "Bash".into(),
+        summary: Some("cargo test --workspace".into()),
+    });
+    for (name, does) in [
+        ("harbour-api", "pnpm test --filter berths"),
+        ("kelp-forest", "rg -n 'fn grow' src"),
+    ] {
+        app.fleet_mut().apply_hook(&HookEvent::PreToolUse {
+            session_id: name.into(),
+            tool_name: "Bash".into(),
+            summary: Some(does.into()),
+        });
+    }
+    app.fleet_mut()
+        .set_asking([("lighthouse".into(), "Run this command?".into())].into());
+    app.tick();
+
+    const ASKS: &str = "\x1b[1m> Spring tides are an hour out in March. Fix it.\x1b[0m\n\n\
+        \x1b[36m*\x1b[0m The offset is applied twice when the clocks change. I moved it into\n  \
+        \x1b[36mpredict()\x1b[0m and added a test for the changeover weekend.\n\n\
+        \x1b[2m  src/predict.rs\x1b[0m\n  \
+        \x1b[31m- let t = station.offset(day) + clock.offset(day);\x1b[0m\n  \
+        \x1b[32m+ let t = station.offset(day);\x1b[0m\n\n\
+        \x1b[1mRun the tests?\x1b[0m\n  \x1b[2mcargo test --workspace\x1b[0m\n\n\
+        \x1b[36m> 1. Yes\n\x1b[0m  2. Yes, and don't ask again for cargo test\n  3. No\n";
+    let screens = [
+        ASKS,
+        "\x1b[1m> Berths can be booked twice\x1b[0m\n\nAdded a unique index on (berth, tide).\n\n\
+         \x1b[2m$ pnpm test --filter berths\x1b[0m\n \x1b[32mok\x1b[0m books a free berth\n \
+         \x1b[32mok\x1b[0m refuses a taken one\n \x1b[33m..\x1b[0m frees it at low water\n",
+        "\x1b[1m> Dim the lamp by day\x1b[0m\n\nThe schedule needs a new dependency.\n\n\
+         Run this command?\n\x1b[35m> 1. Yes, run command\x1b[0m\n  2. No, cancel\n",
+        "\x1b[1m> Why does growth stall at 20 m?\x1b[0m\n\nLooking for where light is attenuated.\n\n\
+         \x1b[2m$ rg -n 'fn grow' src\x1b[0m\nsrc/frond.rs:\x1b[32m88\x1b[0m: fn grow(&mut self)\n",
+        "\x1b[1m> Document the mooring plan\x1b[0m\n\nWrote docs/moorings.md, with a diagram of\n\
+         the inner basin.\n\n>\n",
+        "\x1b[1m> Import the 2026 charts\x1b[0m\n\nAll 214 charts imported. Three had no scale\n\
+         and are listed in import.log.\n\n>\n",
+    ];
+    for (screen, i) in screens.iter().zip(1..) {
+        let rows = screen.lines().count() as u16 + 1;
+        let grid = SharedGrid::with_scrollback(Geometry::new(110, rows), 0);
+        grid.sink_bytes(screen.replace('\n', "\r\n").as_bytes());
+        app.on_lens(LensEvent::Shown {
+            target: Target {
+                server: Server::users(),
+                pane: format!("%{i}"),
+                back: 0,
+            },
+            grid,
+            oldest: false,
+        });
+    }
+    let file = |path: &str, status, lines| FileChange {
+        path: path.into(),
+        status,
+        lines: Some(lines),
+    };
+    app.on_repo(RepoEvent::Changes(Changes {
+        cwd: "/work/tide-tables".into(),
+        root: Some("/work/tide-tables".into()),
+        branch: "fix-march".into(),
+        files: vec![
+            file("src/predict.rs", 'M', (14, 9)),
+            file("src/clock.rs", 'M', (2, 6)),
+            file("tests/changeover.rs", 'A', (31, 0)),
+        ],
+    }));
+    for (minutes, kind, label, agent, text) in [
+        (
+            31,
+            Kind::Finished,
+            "chart-room",
+            "agy",
+            "All 214 charts imported.",
+        ),
+        (
+            18,
+            Kind::Finished,
+            "moorings",
+            "codex",
+            "Wrote docs/moorings.md.",
+        ),
+        (
+            7,
+            Kind::Risky,
+            "harbour-api",
+            "codex",
+            "sql-drop: drop index berth_tide",
+        ),
+        (2, Kind::Asked, "lighthouse", "agy", "Run this command?"),
+        (
+            0,
+            Kind::Asked,
+            "tide-tables",
+            "claude",
+            "wants to use Bash: cargo test --workspace",
+        ),
+    ] {
+        app.timeline_mut().add(Entry {
+            at: noon() - Duration::from_secs(minutes * 60),
+            kind,
+            key: None,
+            label: label.into(),
+            agent: agent.into(),
+            text: text.into(),
+        });
+    }
+    app
+}
+
+/// A screen as a picture. Every run of text is held to its own columns, so that
+/// it lines up whatever font it is shown in.
+fn svg(buffer: &Buffer) -> String {
+    use std::fmt::Write;
+    use unicode_width::UnicodeWidthStr;
+
+    const GROUND: &str = "#0b0f14";
+    const INK: &str = "#c9d4df";
+    let colour = |c: Color, other: &'static str| match c {
+        Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+        Color::Indexed(i) => {
+            const ANSI: [&str; 8] = [
+                "#5c6773", "#f06a6f", "#86d17a", "#ffcf6b", "#6cb6ff", "#c39bff", "#5fd7d0", INK,
+            ];
+            ANSI[usize::from(i % 8)].into()
+        }
+        _ => other.into(),
+    };
+    let (w, h) = (buffer.area.width, buffer.area.height);
+    let (mut grounds, mut runs) = (String::new(), String::new());
+    for y in 0..h {
+        let mut x = 0;
+        while x < w {
+            let first = &buffer[(x, y)];
+            let style = (first.fg, first.bg, first.modifier);
+            let (start, mut run) = (x, String::new());
+            while x < w {
+                let cell = &buffer[(x, y)];
+                // Words a gap apart are placed by themselves: spaces shrink.
+                let gap = run.ends_with("  ") && cell.symbol() != " ";
+                if (cell.fg, cell.bg, cell.modifier) != style || gap {
+                    break;
+                }
+                run.push_str(cell.symbol());
+                x += cell.symbol().width().max(1) as u16;
+            }
+            let (left, wide) = (start * 8, (x - start) * 8);
+            let (mut ink, mut ground) = (colour(style.0, INK), colour(style.1, GROUND));
+            if style.2.contains(Modifier::REVERSED) {
+                std::mem::swap(&mut ink, &mut ground);
+            }
+            if ground != GROUND {
+                let top = y * 17;
+                writeln!(
+                    grounds,
+                    r#"<path fill="{ground}" d="M{left} {top}h{wide}v17h-{wide}z"/>"#
+                )
+                .unwrap();
+            }
+            // Spaces at either end would be stretched along with the text.
+            let text = run.trim_end();
+            let lead = text.width() - text.trim_start().width();
+            let text = text.trim_start();
+            if text.is_empty() {
+                continue;
+            }
+            let bold = style.2.contains(Modifier::BOLD);
+            let dim = style.2.contains(Modifier::DIM);
+            writeln!(
+                runs,
+                r#"<text x="{}" y="{}" textLength="{}" fill="{ink}"{}{}>{}</text>"#,
+                usize::from(left) + lead * 8,
+                y * 17 + 13,
+                text.width() * 8,
+                if bold { r#" font-weight="700""# } else { "" },
+                if dim { r#" opacity=".6""# } else { "" },
+                text.replace('&', "&amp;").replace('<', "&lt;"),
+            )
+            .unwrap();
+        }
+    }
+    let (w, h) = (w * 8, h * 17);
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" font-family="ui-monospace,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="13.3" shape-rendering="crispEdges" xml:space="preserve">
+<rect width="{w}" height="{h}" fill="{GROUND}"/>
+{grounds}{runs}</svg>
+"#
+    )
+}
+
+#[test]
+fn the_pictures_in_the_readme_are_up_to_date() {
+    const SIZE: (u16, u16) = (184, 42);
+    for (name, typed) in [("cockpit", &b""[..]), ("wall", b"w")] {
+        let mut app = showcase(SIZE);
+        keys(&mut app, typed);
+        let picture = svg(&drawn(&app, SIZE));
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs")
+            .join(format!("{name}.svg"));
+        if std::env::var_os("ARMADA_BLESS").is_some() {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &picture).unwrap();
+        }
+        let known = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(picture == known, "docs/{name}.svg is out of date");
+    }
+}

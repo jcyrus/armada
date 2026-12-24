@@ -75,7 +75,7 @@ impl Timeline {
     }
 }
 
-fn describe(change: &Change) -> Option<(Kind, &'static str)> {
+pub fn describe(change: &Change) -> Option<(Kind, &'static str)> {
     Some(match (change.from, change.to) {
         (_, None) => (Kind::Ended, "closed"),
         (_, Some(Standing::Ended)) => (Kind::Ended, "ended"),
@@ -105,6 +105,8 @@ mod tests {
             to,
             asked: false,
             interrupted: false,
+            observed: true,
+            evident: true,
             note: None,
         }
     }

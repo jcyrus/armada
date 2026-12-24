@@ -21,6 +21,32 @@ pub enum Outcome {
     },
 }
 
+/// Split a command into words as a shell would, so that an argument with spaces
+/// can be quoted. Nothing else a shell does happens here.
+pub fn words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote: Option<char> = None;
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some('"'), '\\') if matches!(chars.peek(), Some('"' | '\\')) => {
+                word.get_or_insert_default().extend(chars.next());
+            }
+            (None, '\\') => word.get_or_insert_default().extend(chars.next()),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None, _) if c.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
 /// How to start each agent, afresh or where its last session in the directory
 /// left off.
 const AGENTS: &[(&str, &str)] = &[
@@ -28,6 +54,10 @@ const AGENTS: &[(&str, &str)] = &[
     ("codex", "codex resume --last"),
     ("agy", "agy --continue"),
 ];
+
+pub fn known_agent(name: &str) -> Option<&'static str> {
+    AGENTS.iter().map(|(n, _)| *n).find(|n| *n == name)
+}
 
 /// The agents that can be started here, or the usual one if none are found, so
 /// that the prompt says something rather than nothing.
@@ -74,6 +104,14 @@ impl SpawnPrompt {
         };
         prompt.refilter();
         prompt
+    }
+
+    /// Offer this agent first, if it is there.
+    pub fn starting_with(mut self, agent: Option<&str>) -> Self {
+        if let Some(agent) = agent.filter(|a| self.agents.contains(a)) {
+            self.set_command(agent, false);
+        }
+        self
     }
 
     /// Directories worth offering: where agents were lately started, then the
@@ -290,12 +328,29 @@ fn collect_dirs(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn quoted_arguments_stay_whole() {
+        for (command, expected) in [
+            (
+                "claude  --model haiku ",
+                &["claude", "--model", "haiku"][..],
+            ),
+            ("a 'Bash(git *)' b", &["a", "Bash(git *)", "b"]),
+            (r#"a --p="x \"y\" 'z'" ''"#, &["a", r#"--p=x "y" 'z'"#, ""]),
+            (r"a my\ dir '\n'", &["a", "my dir", r"\n"]),
+            ("a 'not closed", &["a", "not closed"]),
+            ("  ", &[]),
+        ] {
+            assert_eq!(words(command), expected, "{command}");
+        }
+    }
+
     fn prompt() -> SpawnPrompt {
         SpawnPrompt::new(
             vec![
                 PathBuf::from("/Users/x/Projects/opensource/armada"),
-                PathBuf::from("/Users/x/Projects/hipstaff.asia"),
-                PathBuf::from("/Users/x/Projects/giftmarket-vn"),
+                PathBuf::from("/Users/x/Projects/kelpstaff.asia"),
+                PathBuf::from("/Users/x/Projects/tidemarket-vn"),
             ],
             vec!["claude", "codex", "agy"],
         )
@@ -329,7 +384,7 @@ mod tests {
     #[test]
     fn filtering_is_case_insensitive() {
         let mut p = prompt();
-        for c in "HIPSTAFF".chars() {
+        for c in "KELPSTAFF".chars() {
             p.on_key(&Key::Char(c));
         }
         assert_eq!(p.visible().len(), 1);
@@ -365,12 +420,12 @@ mod tests {
     #[test]
     fn enter_launches_the_selected_directory() {
         let mut p = prompt();
-        for c in "gift".chars() {
+        for c in "tide".chars() {
             p.on_key(&Key::Char(c));
         }
         match p.on_key(&Key::Enter) {
             Outcome::Launch { cwd, command } => {
-                assert!(cwd.ends_with("giftmarket-vn"));
+                assert!(cwd.ends_with("tidemarket-vn"));
                 assert_eq!(command, "claude");
             }
             other => panic!("expected a launch, got {other:?}"),

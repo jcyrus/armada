@@ -27,6 +27,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use crate::app::{App, Mode};
 use crate::fleet::{Row, Selection, Standing};
+use crate::palette::Command;
 use layout::{Areas, areas, inside};
 use text::{clip, compact};
 use theme::Theme;
@@ -198,6 +199,9 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     if let crate::risk::Source::Broken { .. } = app.rules().source() {
         say("rules.toml unreadable, using defaults".into(), theme.bad());
     }
+    if let crate::risk::Source::Broken { .. } = app.config().source() {
+        say("config.toml has a mistake".into(), theme.bad());
+    }
     if fleet.server().is_none() {
         say("no tmux, agents stop when Armada quits".into(), theme.bad());
     }
@@ -230,6 +234,8 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
+    let key = |command| app.keys().hint(&command);
+    let fleet_keys;
     let keys: &[(&str, &str)] = match app.mode() {
         Mode::Spawn(_) => &[
             ("type", "to filter"),
@@ -259,26 +265,32 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("Esc", "back to the fleet"),
         ],
         Mode::Help | Mode::Details => &[("Esc", "close")],
-        Mode::Fleet if app.in_wall() => &[
-            ("↑↓←→", "select"),
-            ("⏎", "type"),
-            ("z", "zoom"),
-            ("g", "needs you"),
-            ("w", "back to the fleet"),
-        ],
-        Mode::Fleet => &[
-            ("⏎", "type"),
-            ("z", "zoom"),
-            ("n", "new"),
-            ("g", "needs you"),
-            ("?", "help"),
-            ("q", "quit"),
-            ("w", "wall"),
-            ("f", "files"),
-            ("t", "timeline"),
-            ("/", "filter"),
-            ("^P", "find"),
-        ],
+        Mode::Fleet if app.in_wall() => {
+            fleet_keys = vec![
+                ("↑↓←→", "select"),
+                (key(Command::Type), "type"),
+                (key(Command::Zoom), "zoom"),
+                (key(Command::NextWaiting), "needs you"),
+                (key(Command::Wall), "back to the fleet"),
+            ];
+            &fleet_keys
+        }
+        Mode::Fleet => {
+            fleet_keys = vec![
+                (key(Command::Type), "type"),
+                (key(Command::Zoom), "zoom"),
+                (key(Command::New), "new"),
+                (key(Command::NextWaiting), "needs you"),
+                (key(Command::Help), "help"),
+                (key(Command::Quit), "quit"),
+                (key(Command::Wall), "wall"),
+                (key(Command::Files), "files"),
+                (key(Command::Timeline), "timeline"),
+                (key(Command::Filter), "filter"),
+                (key(Command::Palette), "find"),
+            ];
+            &fleet_keys
+        }
     };
     let mut spans = Vec::new();
     let mut room = usize::from(area.width);

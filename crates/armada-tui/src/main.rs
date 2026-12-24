@@ -10,6 +10,7 @@
 mod app;
 mod asking;
 mod clock;
+mod config;
 mod fleet;
 mod hooks;
 mod input;
@@ -53,11 +54,16 @@ COMMANDS:
     rules init      write ~/.armada/rules.toml so you can edit them
     rules path      print where that file would live
 
+    config          check the settings, and show where they come from
+    config init     write ~/.armada/config.toml so you can edit it: project
+                    directories, default agent, notifications, keys, colours
+    config path     print where that file would live
+
 OPTIONS:
     -h, --help      Show this help
     -V, --version   Show version
 
-KEYS:
+KEYS, unless config.toml says otherwise:
     n         start a session (pick a directory, confirm the command)
     j / k     move the selection
     Enter     type into the selected session; Ctrl-] steps back out
@@ -99,6 +105,10 @@ fn main() -> ExitCode {
 
     if args.first().map(String::as_str) == Some("rules") {
         return run_rules(&args[1..]);
+    }
+
+    if args.first().map(String::as_str) == Some("config") {
+        return run_config(&args[1..]);
     }
 
     // Otherwise the cockpit takes no positional arguments; vessels are started
@@ -175,39 +185,15 @@ fn run_rules(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("init") => {
-            let force = args.iter().any(|a| a == "--force" || a == "-f");
-            let Some(path) = risk::rules_path() else {
-                eprintln!("armada rules: $HOME is not set, so there is nowhere to write");
-                return ExitCode::FAILURE;
-            };
-            if path.exists() && !force {
-                eprintln!("armada rules: {} already exists", path.display());
-                eprintln!("  overwrite it with: armada rules init --force");
+            if !write_defaults("rules", risk::rules_path(), risk::DEFAULT_RULES, args) {
                 return ExitCode::FAILURE;
             }
-            if let Some(dir) = path.parent()
-                && let Err(e) = std::fs::create_dir_all(dir)
-            {
-                eprintln!("armada rules: {}: {e}", dir.display());
-                return ExitCode::FAILURE;
-            }
-            match std::fs::write(&path, risk::DEFAULT_RULES) {
-                Ok(()) => {
-                    println!("wrote {}", path.display());
-                    println!();
-                    println!("These are the current defaults, with the format documented inline.");
-                    println!(
-                        "Edit freely: rules only decide what the cockpit highlights and logs,"
-                    );
-                    println!("so a wrong rule costs a noisy log line, never a blocked command.");
-                    println!("Delete the file to go back to the built-in defaults.");
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("armada rules: {}: {e}", path.display());
-                    ExitCode::FAILURE
-                }
-            }
+            println!();
+            println!("These are the current defaults, with the format documented inline.");
+            println!("Edit freely: rules only decide what the cockpit highlights and logs,");
+            println!("so a wrong rule costs a noisy log line, never a blocked command.");
+            println!("Delete the file to go back to the built-in defaults.");
+            ExitCode::SUCCESS
         }
         Some("path") => match risk::rules_path() {
             Some(p) => {
@@ -222,6 +208,78 @@ fn run_rules(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `armada config [init [--force] | path]`.
+fn run_config(args: &[String]) -> ExitCode {
+    use risk::Source;
+
+    match args.first().map(String::as_str) {
+        None => {
+            let loaded = config::Loaded::load();
+            match loaded.source() {
+                Source::Defaults => {
+                    println!("using the defaults (no config.toml)");
+                    println!("  write them out to edit: armada config init");
+                }
+                Source::File(path) => println!("loaded from {}", path.display()),
+                Source::Broken { path, error } => {
+                    eprintln!("armada config: {} could not be used", path.display());
+                    eprintln!("  {error}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            for dir in loaded.config.projects.iter().filter(|d| !d.is_dir()) {
+                println!("note: {} is not a directory", dir.display());
+            }
+            ExitCode::SUCCESS
+        }
+        Some("init") => {
+            if !write_defaults("config", config::path(), config::DEFAULT_CONFIG, args) {
+                return ExitCode::FAILURE;
+            }
+            println!("Remove the # from a line to change it. Open cockpits follow along.");
+            ExitCode::SUCCESS
+        }
+        Some("path") => match config::path() {
+            Some(p) => {
+                println!("{}", p.display());
+                ExitCode::SUCCESS
+            }
+            None => ExitCode::FAILURE,
+        },
+        Some(other) => {
+            eprintln!("armada config: unknown action: {other}");
+            eprintln!("expected: init, path");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Write a file out for editing, but not over one that is there unless told to.
+fn write_defaults(
+    command: &str,
+    path: Option<std::path::PathBuf>,
+    text: &str,
+    args: &[String],
+) -> bool {
+    let force = args.iter().any(|a| a == "--force" || a == "-f");
+    let Some(path) = path else {
+        eprintln!("armada {command}: $HOME is not set, so there is nowhere to write");
+        return false;
+    };
+    if path.exists() && !force {
+        eprintln!("armada {command}: {} already exists", path.display());
+        eprintln!("  overwrite it with: armada {command} init --force");
+        return false;
+    }
+    let dir = path.parent().unwrap_or(&path);
+    if let Err(e) = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, text)) {
+        eprintln!("armada {command}: {}: {e}", path.display());
+        return false;
+    }
+    println!("wrote {}", path.display());
+    true
 }
 
 fn run_hooks(action: Option<&str>, agent: Option<&str>) -> ExitCode {

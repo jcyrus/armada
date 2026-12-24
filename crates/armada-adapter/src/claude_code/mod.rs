@@ -94,10 +94,10 @@ fn getrandom(buf: &mut [u8]) {
     // /dev/urandom is always present on the unix platforms Armada targets, but
     // fall back rather than panic: a session id that is merely unique-enough is
     // far better than refusing to start a vessel.
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        if f.read_exact(buf).is_ok() {
-            return;
-        }
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom")
+        && f.read_exact(buf).is_ok()
+    {
+        return;
     }
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

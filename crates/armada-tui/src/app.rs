@@ -15,19 +15,20 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Position, Rect};
 
 use crate::clock::Clock;
-use crate::fleet::{Fleet, Selection, Standing};
+use crate::config::Loaded;
+use crate::fleet::{Change, Fleet, Selection, Standing};
 use crate::hooks::{HookEvent, HookServer};
 use crate::input::{Input, Key, KeyDecoder, Mouse, MouseAction, Stdin, read_stdin};
 use crate::ledger::Ledger;
 use crate::locate::Place;
-use crate::notify;
-use crate::palette::{self, Command, Palette};
+use crate::notify::{self, News, Notifier};
+use crate::palette::{self, Command, Keys, Palette};
 use crate::recent;
 use crate::repo::{Changes, FileChange, Repo, RepoEvent, Watch};
 use crate::spawn::{Outcome, SpawnPrompt};
 use crate::survey::{Finding, Survey};
 use crate::terminal::{Tui, set_mouse};
-use crate::timeline::{Entry, Kind, Timeline};
+use crate::timeline::{Entry, Kind, Timeline, describe};
 use crate::ui::{self, Hit, layout, theme::Theme};
 
 /// The shortest gap between two frames. A flood of agent output is drawn at
@@ -51,7 +52,7 @@ const NOTCH: isize = 3;
 const ESCAPE_WAIT: Duration = Duration::from_millis(50);
 
 /// How often things that age on screen, such as uptimes, are redrawn, and how
-/// often `rules.toml` and the hook socket are looked at.
+/// often the settings and the hook socket are looked at.
 const SECOND: Duration = Duration::from_secs(1);
 
 /// Anything that can wake the cockpit.
@@ -64,13 +65,6 @@ enum Wake {
     Lens(LensEvent),
     Repo(RepoEvent),
 }
-
-/// How long without a keystroke before we assume you have walked away, and a
-/// desktop notification is worth sending.
-///
-/// Notifying while someone is watching the cockpit is just noise: the fleet
-/// pane already says the same thing, louder.
-const AWAY_AFTER: Duration = Duration::from_secs(30);
 
 /// Step back out of an agent's terminal. Ctrl-] — the telnet escape.
 ///
@@ -139,7 +133,8 @@ pub struct App {
     decoder: KeyDecoder,
     should_quit: bool,
     status: Option<String>,
-    project_roots: Vec<PathBuf>,
+    config: Loaded,
+    notifier: Notifier,
     /// Terminal size as of the last poll, so a resize is noticed without
     /// depending on a `SIGWINCH` handler.
     terminal_size: (u16, u16),
@@ -183,13 +178,11 @@ impl App {
     pub fn new(terminal_size: (u16, u16)) -> Self {
         let server = private_server();
         let mut app = Self::alone(terminal_size, server.clone());
-        app.theme = Theme::detect();
+        app.config = Loaded::load();
+        app.theme = Theme::detect().coloured(app.config.config.colours);
         app.clock = Clock::new(SystemTime::now());
         app.rules = crate::risk::Rules::load();
         app.ledger = Ledger::open();
-        app.project_roots = std::env::var_os("HOME")
-            .map(|home| vec![PathBuf::from(home).join("Projects")])
-            .unwrap_or_default();
 
         // Hooks are what turn guessed states into observed ones. If the
         // endpoint cannot be bound the cockpit still runs — it just goes back
@@ -231,7 +224,8 @@ impl App {
             decoder: KeyDecoder::new(),
             should_quit: false,
             status: None,
-            project_roots: Vec::new(),
+            config: Loaded::defaults(),
+            notifier: Notifier::default(),
             terminal_size,
             lens: None,
             pictures: Vec::new(),
@@ -396,6 +390,29 @@ impl App {
         &self.rules
     }
 
+    pub fn config(&self) -> &Loaded {
+        &self.config
+    }
+
+    pub fn keys(&self) -> &Keys {
+        &self.config.config.keys
+    }
+
+    /// Pick up an edit to `config.toml` without a restart.
+    fn reload_config(&mut self) {
+        if !self.config.reload_if_changed() {
+            return;
+        }
+        self.theme = self.theme.coloured(self.config.config.colours);
+        self.status = Some(match self.config.source() {
+            crate::risk::Source::Broken { error, .. } => {
+                format!("config.toml not applied: {error}")
+            }
+            crate::risk::Source::File(_) => "settings reloaded".into(),
+            crate::risk::Source::Defaults => "config.toml is gone; using the defaults".into(),
+        });
+    }
+
     /// Pick up an edit to `rules.toml` without a restart.
     fn reload_rules(&mut self) {
         if !self.rules.reload_if_changed() {
@@ -469,6 +486,7 @@ impl App {
             if last_second.elapsed() >= SECOND {
                 last_second = Instant::now();
                 self.reload_rules();
+                self.reload_config();
                 self.reclaim_hooks();
                 self.clock.refresh(SystemTime::now());
                 dirty = true;
@@ -496,6 +514,7 @@ impl App {
         let changed = self.fleet.tick();
         let now = self.now();
         for change in self.fleet.take_changes() {
+            self.maybe_notify(&change);
             self.note(|line| line.record(change, now));
         }
         changed
@@ -654,10 +673,27 @@ impl App {
             }
             Wake::Hook(event) => self.on_hook(&event),
             Wake::Lens(event) => self.on_lens(event),
+            Wake::Repo(RepoEvent::Changes(new)) if self.changes.as_ref() == Some(&new) => {
+                return Ok(false);
+            }
             Wake::Repo(event) => self.on_repo(event),
-            Wake::Survey(Finding::Hosted(listed)) => self.fleet.set_hosted(listed),
-            Wake::Survey(Finding::Sessions(found)) => self.fleet.set_discovered(found),
-            Wake::Survey(Finding::Asking(asking)) => self.fleet.set_asking(asking),
+            // These come round every second or so, mostly with nothing new.
+            // `Fleet::tick` sees what has changed its standing, and the rest
+            // can wait for the next regular frame.
+            Wake::Survey(Finding::Hosted(listed)) => {
+                let before = self.fleet.total();
+                self.fleet.set_hosted(listed);
+                return Ok(self.fleet.total() != before);
+            }
+            Wake::Survey(Finding::Sessions(found)) => {
+                let before = self.fleet.total();
+                self.fleet.set_discovered(found);
+                return Ok(self.fleet.total() != before);
+            }
+            Wake::Survey(Finding::Asking(asking)) => {
+                self.fleet.set_asking(asking);
+                return Ok(false);
+            }
             Wake::Survey(Finding::Activity {
                 session_id,
                 activity,
@@ -750,16 +786,9 @@ impl App {
         // Noticing does not depend on recognising the session: one can report a
         // risky command before discovery has found it, and the ledger is the
         // only place that command is recorded at all.
-        let label = known
-            .clone()
-            .unwrap_or_else(|| format!("session {}", short_session(event.session_id())));
+        let label =
+            known.unwrap_or_else(|| format!("session {}", short_session(event.session_id())));
         self.notice_risk(event, &label);
-
-        // Notifications do depend on it: interrupting you about a session the
-        // cockpit cannot name or show you is not actionable.
-        if known.is_some() {
-            self.maybe_notify(event);
-        }
     }
 
     /// Record and surface a risky command — after it has already been allowed.
@@ -795,32 +824,28 @@ impl App {
         self.note(|line| line.add(entry));
     }
 
-    /// Notify only when you are not already looking.
-    fn maybe_notify(&self, event: &HookEvent) {
-        if self.last_interaction.elapsed() < AWAY_AFTER {
+    /// Say so on the desktop, if you are not looking and would want to know.
+    fn maybe_notify(&mut self, change: &Change) {
+        // Silence alone is not worth calling anybody back for.
+        let Some((kind, _)) = describe(change).filter(|_| change.evident) else {
             return;
-        }
-        let (title, body) = match event {
-            HookEvent::Stop { last_message, .. } => (
-                "Armada — agent waiting",
-                last_message.clone().unwrap_or_default(),
-            ),
-            HookEvent::Permission {
-                tool_name, summary, ..
-            } => (
-                "Armada — agent needs you",
-                format!(
-                    "{tool_name}: {}",
-                    summary.as_deref().unwrap_or("permission")
-                ),
-            ),
-            HookEvent::Notification { message, .. } => (
-                "Armada — agent needs you",
-                message.clone().unwrap_or_default(),
-            ),
-            _ => return,
         };
-        notify::send(title, &notify::summarise(&body, 120));
+        let row = self.fleet.row(&change.key);
+        let project = row.as_ref().and_then(|r| r.cwd?.file_name()?.to_str());
+        let news = News {
+            kind,
+            key: &change.key,
+            label: &change.label,
+            agent: &change.agent,
+            project: project.filter(|p| *p != change.label),
+            observed: change.observed,
+            note: change.note.as_deref().unwrap_or_default(),
+        };
+        let quiet = self.last_interaction.elapsed();
+        let on = &self.config.config.notify;
+        if let Some(message) = self.notifier.message(on, &news, quiet) {
+            notify::send(&message);
+        }
     }
 
     /// Start typing into the selected session.
@@ -929,7 +954,7 @@ impl App {
                         let selected = *selected;
                         self.go_to_event(selected);
                     }
-                    Key::Esc | Key::Char('t' | 'q') | Key::Ctrl('c') => self.mode = Mode::Fleet,
+                    _ if self.closes(key, &Command::Timeline) => self.mode = Mode::Fleet,
                     _ => {}
                 }
             }
@@ -981,9 +1006,16 @@ impl App {
             Key::Up | Key::Char('k') => self.step_file(-1),
             Key::PageDown | Key::Char(' ' | 'd') => self.scroll_diff(half),
             Key::PageUp | Key::Char('u') => self.scroll_diff(-half),
-            Key::Esc | Key::Char('f' | 'q') | Key::Ctrl('c') => self.mode = Mode::Fleet,
+            _ if self.closes(key, &Command::Files) => self.mode = Mode::Fleet,
             _ => {}
         }
+    }
+
+    /// Whether a key leaves a screen: the one that opened it does, and so does
+    /// the one that would quit.
+    fn closes(&self, key: &Key, opened_by: &Command) -> bool {
+        let command = self.keys().command_for(key);
+        *key == Key::Esc || command.is_some_and(|c| c == *opened_by || c == Command::Quit)
     }
 
     fn step_file(&mut self, by: isize) {
@@ -1035,7 +1067,7 @@ impl App {
                 _ => {}
             }
         }
-        if let Some(command) = palette::command_for(key) {
+        if let Some(command) = self.keys().command_for(key) {
             self.perform(command);
         } else if *key == Key::Esc {
             self.fleet.set_filter(String::new());
@@ -1053,8 +1085,10 @@ impl App {
                 }
             }
             Command::New => {
-                let candidates = SpawnPrompt::discover(&recent::read(), &self.project_roots);
-                let prompt = SpawnPrompt::new(candidates, crate::spawn::installed_agents());
+                let candidates =
+                    SpawnPrompt::discover(&recent::read(), &self.config.config.projects);
+                let prompt = SpawnPrompt::new(candidates, crate::spawn::installed_agents())
+                    .starting_with(self.config.config.agent);
                 self.mode = Mode::Spawn(Box::new(prompt));
             }
             Command::Next => self.fleet.select_next(),
@@ -1103,7 +1137,7 @@ impl App {
                 self.mode = Mode::Filter;
             }
             Command::Palette => {
-                let palette = Palette::new(&self.fleet.rows());
+                let palette = Palette::new(&self.fleet.rows(), self.keys());
                 self.mode = Mode::Palette(Box::new(palette));
             }
             Command::Help => self.mode = Mode::Help,
@@ -1113,7 +1147,10 @@ impl App {
                 self.status = Some(if self.mouse {
                     "the mouse works in Armada again".into()
                 } else {
-                    "the mouse now selects text; m gives it back to Armada".into()
+                    format!(
+                        "the mouse now selects text; {} gives it back to Armada",
+                        self.keys().hint(&Command::Mouse)
+                    )
                 });
             }
             Command::Go(key) => {

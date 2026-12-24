@@ -289,7 +289,7 @@ fn first_duplicate(rules: &[Rule]) -> Option<&str> {
 
 /// Modified time and length together: mtime alone has one-second granularity
 /// on some filesystems, which is easily beaten by a fast edit.
-fn stamp_of(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+pub fn stamp_of(path: &Path) -> Option<(std::time::SystemTime, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }

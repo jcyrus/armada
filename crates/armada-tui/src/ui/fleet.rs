@@ -11,6 +11,7 @@ use super::text::{clip, fit};
 use super::{heading, mark, pane, summary};
 use crate::app::{App, Mode};
 use crate::fleet::{Row, Selection, Standing};
+use crate::palette::Command;
 
 /// One line of the list.
 enum Entry<'a> {
@@ -72,7 +73,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                 Line::default(),
                 Line::from(vec![
                     Span::styled("Press ", theme.faint()),
-                    Span::styled("n", theme.accent()),
+                    Span::styled(app.keys().hint(&Command::New), theme.accent()),
                     Span::styled(" to start one. Any you start elsewhere", theme.faint()),
                     Span::styled(" appear here by themselves.", theme.faint()),
                 ]),

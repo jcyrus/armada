@@ -12,6 +12,7 @@ use armada_tmux::{Hosted, NewSession, Server};
 
 use crate::hooks::HookEvent;
 use crate::locate::Place;
+use crate::spawn::words;
 
 /// Output seen more recently than this counts as "working".
 const WORKING_WINDOW: Duration = Duration::from_millis(750);
@@ -599,6 +600,8 @@ impl Fleet {
                     agent: row.agent.to_string(),
                     asked: !matches!(self.observed_of(&key), Some(Observed::Waiting { .. })),
                     interrupted,
+                    observed: row.observed,
+                    evident: row.observed || row.activity.is_some() || row.note.is_some(),
                     note: match to {
                         Standing::Ended => Some(row.state.clone()),
                         _ => row.note.map(str::to_string),
@@ -625,6 +628,8 @@ impl Fleet {
                     agent: gone.agent,
                     asked: false,
                     interrupted: false,
+                    observed: true,
+                    evident: true,
                     note: None,
                 });
             }
@@ -773,7 +778,7 @@ impl Fleet {
     /// alone, so it reports from the first moment. Other agents are recognised
     /// by discovery shortly after, and report if their hooks are installed.
     pub fn spawn(&mut self, cwd: &Path, command: &str) -> armada_pty::Result<VesselId> {
-        let mut parts = command.split_whitespace().map(str::to_string);
+        let mut parts = words(command).into_iter();
         let program = parts.next().unwrap_or_else(|| "sh".into());
         let mut args: Vec<String> = parts.collect();
 
@@ -1406,6 +1411,10 @@ pub struct Change {
     pub asked: bool,
     /// Its last turn was cut short.
     pub interrupted: bool,
+    /// The agent said so, rather than it being guessed.
+    pub observed: bool,
+    /// There is more to go on than whether output has stopped.
+    pub evident: bool,
     pub note: Option<String>,
 }
 
@@ -2067,7 +2076,7 @@ mod tests {
 }
 
 /// A row's identity, so the cursor survives the list changing around it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Selection {
     Owned(VesselId),
     Discovered(String),

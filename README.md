@@ -5,6 +5,8 @@ One terminal for every AI coding agent running on your machine.
 Armada shows each agent session, what it is doing, and which ones are waiting on you. It can
 start sessions of its own, and it finds the ones you started elsewhere.
 
+![The cockpit: the fleet grouped by who needs you, the selected agent's terminal, its details and changed files, and a timeline](docs/cockpit.svg)
+
 > **Status: pre-alpha.** Usable day to day by its author, and changing quickly.
 
 ## What it does
@@ -40,6 +42,41 @@ Press `m` to hand the mouse back to your terminal when you want to select text.
 The layout follows the size of the window: below 90 columns one pane at a time, from 90 the fleet
 beside a terminal, from 180 the details as well, and from 36 rows the timeline underneath. Colours
 fall back to 256 where there is no truecolor, and `NO_COLOR` is respected.
+
+![Every agent's terminal at once](docs/wall.svg)
+
+## Settings
+
+Everything works without a settings file. To change something:
+
+```bash
+armada config init      # write ~/.armada/config.toml, with every setting explained
+armada config           # check it for mistakes
+```
+
+It covers where to look for projects, the agent offered first, notifications, keys and colours.
+Open cockpits pick up changes as you save. A file with a mistake in it is reported on screen and
+changes nothing.
+
+```toml
+agent = "codex"
+
+[notify]
+after = 120             # seconds without typing before you count as away
+mute = ["agy"]
+
+[keys]
+wall = "v"
+
+[theme]
+accent = "#6cb6ff"
+```
+
+## Notifications
+
+When you have not typed into Armada for 30 seconds, a desktop notification tells you which agent
+asks something or has finished, in which project, and what it said. Anything that looks like a
+credential is removed first. On Linux this needs `notify-send`.
 
 ## How it uses tmux
 
@@ -84,7 +121,7 @@ States Armada has guessed are drawn dimmer than those it was told.
 
 ## Building
 
-Requires Rust 1.85+ (edition 2024). tmux is strongly recommended to run it, and required for the tests.
+Requires Rust 1.88+. tmux is strongly recommended to run it, and required for the tests.
 
 ```bash
 cargo build --release

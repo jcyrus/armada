@@ -10,7 +10,7 @@ use super::layout::{centred, inside, scrolled_to};
 use super::text::{clip, clip_path, fit, home_relative};
 use super::{details, heading, pane};
 use crate::app::{App, Confirm, Mode};
-use crate::palette::{ACTIONS, Command, Palette};
+use crate::palette::{Command, Palette};
 use crate::spawn::{Field, SpawnPrompt};
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
@@ -120,11 +120,12 @@ fn find(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
 
 fn help(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
-    let mut lines: Vec<Line> = ACTIONS
-        .iter()
-        .map(|a| {
+    let mut lines: Vec<Line> = app
+        .keys()
+        .listed()
+        .map(|(key, a)| {
             Line::from(vec![
-                Span::styled(fit(a.key, 7), theme.accent()),
+                Span::styled(fit(&key, 7), theme.accent()),
                 Span::styled(a.title, theme.text()),
             ])
         })

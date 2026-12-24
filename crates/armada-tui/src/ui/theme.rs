@@ -3,6 +3,8 @@
 //! Amber is kept for one thing, a session that needs you, so that it can be
 //! seen from across the room.
 
+use std::collections::BTreeMap;
+
 use ratatui::style::{Color, Modifier, Style};
 
 /// How many colours the terminal can show.
@@ -16,26 +18,88 @@ pub enum Depth {
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     depth: Depth,
+    colours: Colours,
 }
 
 type Rgb = (u8, u8, u8);
 
-const ABYSS: Rgb = (0x08, 0x12, 0x1f);
-const SHELF: Rgb = (0x12, 0x25, 0x3a);
-const LINE: Rgb = (0x24, 0x3d, 0x57);
-const FOAM: Rgb = (0xdc, 0xe8, 0xf2);
-const MIST: Rgb = (0x9f, 0xb4, 0xc8);
-const HAZE: Rgb = (0x6b, 0x84, 0x9e);
-const TEAL: Rgb = (0x3f, 0xd0, 0xc4);
-const AMBER: Rgb = (0xff, 0xb5, 0x47);
-const KELP: Rgb = (0x86, 0xd1, 0x7a);
-const FLARE: Rgb = (0xf0, 0x6a, 0x6f);
-const CORAL: Rgb = (0xec, 0x8f, 0x84);
-const VIOLET: Rgb = (0x9a, 0xa5, 0xff);
+// Which colour is which, in `COLOURS`.
+const ABYSS: usize = 0;
+const SHELF: usize = 1;
+const LINE: usize = 2;
+const FOAM: usize = 3;
+const MIST: usize = 4;
+const HAZE: usize = 5;
+const TEAL: usize = 6;
+const AMBER: usize = 7;
+const KELP: usize = 8;
+const FLARE: usize = 9;
+const CLAUDE: usize = 10;
+const CODEX: usize = 11;
+const AGY: usize = 12;
+
+/// Each colour by the name it has in `config.toml`.
+const COLOURS: [(&str, Rgb); 13] = [
+    ("background", (0x08, 0x12, 0x1f)),
+    ("selection", (0x12, 0x25, 0x3a)),
+    ("line", (0x24, 0x3d, 0x57)),
+    ("strong", (0xdc, 0xe8, 0xf2)),
+    ("text", (0x9f, 0xb4, 0xc8)),
+    ("faint", (0x6b, 0x84, 0x9e)),
+    ("accent", (0x3f, 0xd0, 0xc4)),
+    ("needs-you", (0xff, 0xb5, 0x47)),
+    ("good", (0x86, 0xd1, 0x7a)),
+    ("bad", (0xf0, 0x6a, 0x6f)),
+    ("claude", (0xec, 0x8f, 0x84)),
+    ("codex", (0x86, 0xd1, 0x7a)),
+    ("agy", (0x9a, 0xa5, 0xff)),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Colours([Rgb; COLOURS.len()]);
+
+impl Default for Colours {
+    fn default() -> Self {
+        Self(COLOURS.map(|(_, rgb)| rgb))
+    }
+}
+
+impl Colours {
+    /// The usual colours, but for those named.
+    pub fn with(changes: &BTreeMap<String, String>) -> Result<Self, String> {
+        let mut colours = Self::default();
+        for (name, value) in changes {
+            let slot = COLOURS
+                .iter()
+                .position(|(known, _)| known == name)
+                .ok_or_else(|| format!("no colour is called \"{name}\""))?;
+            colours.0[slot] = hex(value)
+                .ok_or_else(|| format!("{name}: \"{value}\" is not a colour like \"#3fd0c4\""))?;
+        }
+        Ok(colours)
+    }
+}
+
+fn hex(text: &str) -> Option<Rgb> {
+    let digits = text.strip_prefix('#').filter(|d| d.len() == 6)?;
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let n = u32::from_str_radix(digits, 16).ok()?;
+    let [_, r, g, b] = n.to_be_bytes();
+    Some((r, g, b))
+}
 
 impl Theme {
     pub fn new(depth: Depth) -> Self {
-        Self { depth }
+        Self {
+            depth,
+            colours: Colours::default(),
+        }
+    }
+
+    pub fn coloured(self, colours: Colours) -> Self {
+        Self { colours, ..self }
     }
 
     /// What the terminal says it can do, unless colour was declined altogether.
@@ -44,7 +108,8 @@ impl Theme {
         Self::new(depth_for(&var("NO_COLOR"), &var("COLORTERM"), &var("TERM")))
     }
 
-    fn colour(&self, rgb: Rgb) -> Color {
+    fn colour(&self, slot: usize) -> Color {
+        let rgb = self.colours.0[slot];
         match self.depth {
             Depth::True => Color::Rgb(rgb.0, rgb.1, rgb.2),
             Depth::Indexed => Color::Indexed(nearest(rgb)),
@@ -52,8 +117,8 @@ impl Theme {
         }
     }
 
-    fn fg(&self, rgb: Rgb) -> Style {
-        Style::new().fg(self.colour(rgb))
+    fn fg(&self, slot: usize) -> Style {
+        Style::new().fg(self.colour(slot))
     }
 
     /// Without colour, weight has to carry the difference.
@@ -120,9 +185,9 @@ impl Theme {
 
     pub fn agent(&self, name: &str) -> Style {
         self.fg(match name {
-            "claude" => CORAL,
-            "codex" => KELP,
-            "agy" => VIOLET,
+            "claude" => CLAUDE,
+            "codex" => CODEX,
+            "agy" => AGY,
             _ => HAZE,
         })
     }
@@ -179,6 +244,17 @@ mod tests {
     }
 
     #[test]
+    fn a_named_colour_can_be_changed() {
+        let changes = [("needs-you".to_string(), "#FF00aa".to_string())].into();
+        let theme = Theme::new(Depth::True).coloured(Colours::with(&changes).unwrap());
+        assert_eq!(theme.alert().fg, Some(Color::Rgb(0xff, 0, 0xaa)));
+        assert_eq!(theme.accent(), Theme::new(Depth::True).accent());
+        for (name, value) in [("sea", "#000000"), ("text", "#00000"), ("text", "#+00000")] {
+            assert!(Colours::with(&[(name.into(), value.into())].into()).is_err());
+        }
+    }
+
+    #[test]
     fn text_can_be_read_against_its_background() {
         let light = |(r, g, b): Rgb| {
             let c = |v: u8| {
@@ -191,8 +267,9 @@ mod tests {
             };
             0.2126 * c(r) + 0.7152 * c(g) + 0.0722 * c(b)
         };
-        let contrast = |a, b| (light(a) + 0.05) / (light(b) + 0.05);
-        for fg in [FOAM, MIST, TEAL, AMBER, KELP, FLARE, CORAL, VIOLET] {
+        let contrast =
+            |a: usize, b: usize| (light(COLOURS[a].1) + 0.05) / (light(COLOURS[b].1) + 0.05);
+        for fg in [FOAM, MIST, TEAL, AMBER, KELP, FLARE, CLAUDE, CODEX, AGY] {
             assert!(contrast(fg, ABYSS) >= 4.5 && contrast(fg, SHELF) >= 4.5);
         }
         assert!(contrast(HAZE, ABYSS) >= 4.5, "faint, but still text");
