@@ -12,6 +12,7 @@ use super::{Hit, heading, mark, ruled, summary};
 use crate::app::{App, Mode};
 use crate::fleet::{Row, Selection, Standing};
 use crate::palette::Command;
+use crate::subagents;
 
 /// What starts a session when clicked. It sits on the last row, below the list.
 const NEW: &str = " + new session ";
@@ -187,11 +188,16 @@ fn line<'a>(app: &App, entry: &Entry<'a>, width: usize) -> Line<'a> {
                 _ => theme.text(),
             };
             let agent = clip(row.agent, 8);
-            let room = width.saturating_sub(5 + agent.width());
+            let helping = match subagents::running(row.subagents, app.now()) {
+                0 => String::new(),
+                n => format!("⑂{n} "),
+            };
+            let room = width.saturating_sub(5 + helping.width() + agent.width());
             let line = Line::from(vec![
                 Span::styled(if chosen { "▌" } else { " " }, theme.accent()),
                 mark(app, row),
                 Span::styled(format!(" {} ", fit(row.label, room)), name),
+                Span::styled(helping, theme.text()),
                 Span::styled(agent, theme.agent(row.agent)),
                 Span::raw(" "),
             ]);

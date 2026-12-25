@@ -1,0 +1,48 @@
+ ARMADA    ● 1 needs you   1 working   5 agents   2 subagents                                                                                                                      ················▄····▁█▆  40.0k tokens written in 24h
+─ FLEET ────────────────────────────────────────╭ ● reef · claude ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮─ DETAILS ────────────────────────────────
+  NEEDS YOU 1                                   │red plain blue ground                                                                                                                        │  /work/reef
+ ▌● reef                             ⑂2 claude  │May I run this?                                                                                                                              │
+ ▌  wants to use Bash: cargo test --work… tmux  │>                                                                                                                                            │  wants to use Bash: cargo test
+                                                │                                                                                                                                             │  --workspace --all-features --
+  WORKING 1                                     │                                                                                                                                             │  --nocapture
+  ◐ harbour                              codex  │                                                                                                                                             │
+    Bash: pnpm build                      tmux  │                                                                                                                                             │  model    model-x
+                                                │                                                                                                                                             │  context  ━━━━━━━━━━━───────────── 45%
+  IDLE 3                                        │                                                                                                                                             │  tokens   540.0k read  46.0k written
+  ○ lagoon                                 agy  │                                                                                                                                             │  24 hours ················▄····▁█▆
+    no recent status                      tmux  │                                                                                                                                             │
+  ○ a-name-that-is-far-too-long-for-th… claude  │                                                                                                                                             │  tools    Bash          ━━━━━━━━━ 40
+    no recent status                 elsewhere  │                                                                                                                                             │           Edit          ━━━ 12
+  ○ 潮汐                                 codex  │                                                                                                                                             │           get_pr        ━ 3
+    no recent status                      tmux  │                                                                                                                                             │  mcp      github 3
+                                                │                                                                                                                                             │
+                                                │                                                                                                                                             │
+                                                │                                                                                                                                             │
+                                                │                                                                                                                                             │
+                                                │                                                                                                                                             │
+                                                │                                                                                                                                             │
+                                                │                                                                                                                                             │
+                                                │                                                                                                                                             │
+                                                │                                                                                                                                             │
+                                                │                                                                                                                                             │─ SUBAGENTS ────────────────── 2 running ─
+                                                │                                                                                                                                             │  ◐ Review auth changes               3m
+                                                │                                                                                                                                             │    Read: app.rs                   41.2k
+                                                │                                                                                                                                             │  ◐ Review auth changes               3m
+                                                │                                                                                                                                             │    Bash: cargo test --workspace … 41.2k
+                                                │                                                                                                                                             │  ○ Explore                     quiet 6m
+                                                │                                                                                                                                             │    Bash: cargo test --workspace … 41.2k
+                                                │                                                                                                                                             │  ✓ Verify the model ids against… 2m ago
+                                                │                                                                                                                                             │
+                                                │                                                                                                                                             │─ CHANGED FILES ──────────────── cockpit ─
+                                                │                                                                                                                                             │  M ◆ src/ui/mod.rs               +42 -7
+                                                │                                                                                                                                             │  D   src/old.rs                  +0 -90
+                                                │                                                                                                                                             │  ?   notes/
+  + new session n                               ╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+─ TIMELINE ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+    now ● reef                         claude  wants to use Bash: cargo test
+     3m ⚠ harbour                      codex   force-push: git push --force
+    12m ✓ lagoon                       agy     All 12 tests pass.
+     1h + harbour                      codex   started
+
+
+ ⏎ type   z zoom   n new   g needs you   ? help   q quit   w wall   f files   s shell   t timeline   / filter   ^P find

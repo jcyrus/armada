@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use armada_adapter::activity::tool_target;
+
 /// How long a connected hook may take to say something.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -76,7 +78,7 @@ impl HookEvent {
             "PreToolUse" => Self::PreToolUse {
                 session_id,
                 tool_name: string_field(value, "tool_name").unwrap_or_default(),
-                summary: summarise_tool_input(value.get("tool_input")),
+                summary: value.get("tool_input").and_then(tool_target),
             },
             "PostToolUse" => Self::PostToolUse {
                 session_id,
@@ -85,7 +87,7 @@ impl HookEvent {
             "PermissionRequest" => Self::Permission {
                 session_id,
                 tool_name: string_field(value, "tool_name").unwrap_or_default(),
-                summary: summarise_tool_input(value.get("tool_input")),
+                summary: value.get("tool_input").and_then(tool_target),
             },
             "Stop" => Self::Stop {
                 session_id,
@@ -134,23 +136,6 @@ impl HookEvent {
 fn string_field(value: &serde_json::Value, key: &str) -> Option<String> {
     let s = value.get(key)?.as_str()?.trim();
     (!s.is_empty()).then(|| s.to_string())
-}
-
-/// A one-line description of what a tool is about to do.
-///
-/// The interesting field differs per tool, and the point is a line a human can
-/// judge at a glance — `git push --force`, not a JSON blob.
-fn summarise_tool_input(input: Option<&serde_json::Value>) -> Option<String> {
-    let input = input?;
-    for key in ["command", "file_path", "path", "pattern", "url", "skill"] {
-        if let Some(v) = input.get(key).and_then(|v| v.as_str()) {
-            let v = v.trim();
-            if !v.is_empty() {
-                return Some(v.to_string());
-            }
-        }
-    }
-    None
 }
 
 /// Listens for hook events from every agent session on the machine.
@@ -457,7 +442,7 @@ mod tests {
             (json!({"unknown": "x"}), None),
             (json!({}), None),
         ] {
-            assert_eq!(summarise_tool_input(Some(&input)), expected, "{input}");
+            assert_eq!(tool_target(&input), expected, "{input}");
         }
     }
 

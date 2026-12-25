@@ -191,11 +191,16 @@ fn heading(theme: &Theme, name: &str, lit: bool) -> Line<'static> {
     Line::from(Span::styled(format!(" {name} "), style))
 }
 
+/// The mark of something at work.
+fn turning(app: &App) -> &'static str {
+    const TURNING: [&str; 4] = ["◐", "◓", "◑", "◒"];
+    TURNING[app.beat() % TURNING.len()]
+}
+
 /// The mark for what a session is doing. It turns while the session works.
 fn mark(app: &App, row: &Row) -> Span<'static> {
-    const TURNING: [&str; 4] = ["◐", "◓", "◑", "◒"];
     let theme = app.theme();
-    let turning = TURNING[app.beat() % TURNING.len()];
+    let turning = turning(app);
     match row.standing {
         Standing::NeedsYou => Span::styled("●", theme.alert()),
         Standing::Working if row.observed => Span::styled(turning, theme.text()),
@@ -260,6 +265,11 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         0 => say("no agents".into(), theme.faint()),
         1 => say("1 agent".into(), theme.faint()),
         n => say(format!("{n} agents"), theme.faint()),
+    }
+    match fleet.running_subagents(app.now()) {
+        0 => {}
+        1 => say("1 subagent".into(), theme.faint()),
+        n => say(format!("{n} subagents"), theme.faint()),
     }
 
     // Each of these means the cockpit is less than it appears to be. Saying

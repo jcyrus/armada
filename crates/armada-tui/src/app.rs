@@ -915,6 +915,10 @@ impl App {
                 session_id,
                 activity,
             }) => self.fleet.set_activity(session_id, *activity),
+            Wake::Survey(Finding::Subagents {
+                session_id,
+                subagents,
+            }) => self.fleet.set_subagents(session_id, subagents),
         }
         Ok(true)
     }

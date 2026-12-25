@@ -29,6 +29,7 @@ mod risk;
 mod sender;
 mod shell;
 mod spawn;
+mod subagents;
 mod survey;
 mod terminal;
 mod timeline;

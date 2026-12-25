@@ -69,6 +69,8 @@ show agents you started elsewhere, and those it starts stop when it quits.
   do not edit the same files.
 - **Changed files and activity:** diffs of the session's repository, its model, tokens and tools, and a
   timeline of what every agent did.
+- **Subagents:** which ones a Claude Code or Codex session has running, what each was asked to do and
+  what it is doing now.
 - **A shell of your own** below the fleet, for a quick command.
 - **Risk log:** commands such as a force-push or `rm -rf` are highlighted and recorded.
 

@@ -18,7 +18,7 @@ pub mod time;
 pub mod transcript;
 
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use transcript::TranscriptReader;
 
@@ -32,6 +32,34 @@ pub trait Agent: Send {
 
     /// Follows what one session does.
     fn transcript(&self, session: &str) -> TranscriptReader;
+
+    /// The subagents a session has had lately. Called after `discover`, and as
+    /// often. Empty for agents that Armada cannot tell this of.
+    fn subagents(&mut self, _session: &str) -> Vec<Subagent> {
+        Vec::new()
+    }
+
+    /// Follows what one of those does.
+    fn subagent_transcript(&self, _session: &str, id: &str) -> TranscriptReader {
+        self.transcript(id)
+    }
+}
+
+/// How long after it last did something a subagent is still of interest.
+pub const SUBAGENT_RECENT: Duration = Duration::from_secs(30 * 60);
+
+/// An agent that a session has set to work on something.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subagent {
+    pub id: String,
+    /// What it was asked to do, in a few words.
+    pub name: Option<String>,
+    /// What sort of agent it is.
+    pub kind: Option<String>,
+    pub started: SystemTime,
+    /// The agent says that it is done. Not every one gets this said of it, so
+    /// its transcript has to be asked as well.
+    pub finished: bool,
 }
 
 /// Every agent Armada supports.

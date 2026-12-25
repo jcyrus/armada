@@ -20,6 +20,10 @@ The details behind the [README](../README.md). Inside Armada, `?` lists every ke
 - **Terminal:** the selected session's own screen. `w` shows every session's at once.
 - **Details:** its model, context, tokens, tools, skills and MCP servers, read from the agent's own
   transcripts, and how much of your Codex allowance is spent.
+- **Subagents:** those the session has had in the last 30 minutes, if any: what each was asked to do,
+  for how long, its current tool and the tokens it has written. `⑂2` in the fleet means that two are
+  running. One that has written nothing for five minutes is called quiet and not counted, since one
+  that dies with its session never says so. In a narrower window, `i` shows them.
 - **Changed files:** what is modified in its repository; `f` shows the diffs. Files the agent edited
   itself are marked `◆`. Git is read without taking its lock.
 - **Timeline:** what every agent did. `t` shows all of it.
@@ -147,6 +151,8 @@ them back when the second closes.
   of choices, and says that it *seems* to ask. This needs tmux. It also covers Codex without hooks.
 - **Codex** does not record which terminal a session is in. If you open several in one folder and
   they cannot be told apart, they are listed without activity.
+- **Subagents** are shown for Claude Code and Codex, but not yet for agy. Codex ones are shown for as
+  long as Codex keeps them open.
 - When you answer a Codex request in its own terminal, Armada goes on saying it needs you until the
   command finishes. Answering from inside Armada clears it at once.
 

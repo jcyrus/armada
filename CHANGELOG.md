@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Subagents:** the details of a Claude Code or Codex session list the
+  subagents it has running or has just had, with what each is doing. The fleet
+  and the header count those that are running.
+
 ## [0.1.0] - 2026-12-24
 
 The first release: one terminal for every AI coding agent on your machine.

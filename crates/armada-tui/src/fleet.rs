@@ -13,6 +13,7 @@ use armada_tmux::{Hosted, NewSession, Server};
 use crate::hooks::HookEvent;
 use crate::locate::Place;
 use crate::spawn::words;
+use crate::subagents::{self, Subagent};
 
 /// Output seen more recently than this counts as "working".
 const WORKING_WINDOW: Duration = Duration::from_millis(750);
@@ -325,6 +326,8 @@ pub struct Fleet {
     asked: HashMap<String, SystemTime>,
     /// What each session has done, by session id, from transcripts.
     activity: HashMap<String, Activity>,
+    /// The subagents each session has had lately, by session id.
+    subagents: HashMap<String, Vec<Subagent>>,
     /// What sessions seem to ask, by session id, going by their screens.
     asking: HashMap<String, String>,
     /// Finished sessions the operator has seen, by session id.
@@ -364,6 +367,7 @@ impl Fleet {
             external_observed: HashMap::new(),
             asked: HashMap::new(),
             activity: HashMap::new(),
+            subagents: HashMap::new(),
             asking: HashMap::new(),
             seen: HashSet::new(),
             filed: Vec::new(),
@@ -460,6 +464,10 @@ impl Fleet {
     pub fn row(&self, key: &Selection) -> Option<Row<'_>> {
         let standing = self.standing(key);
         let known = self.known.iter().find(|k| k.key == *key);
+        let subagents = self
+            .session_id(key)
+            .and_then(|s| self.subagents.get(s))
+            .map_or(&[][..], Vec::as_slice);
         let row = match key {
             Selection::Owned(id) => {
                 let session = self.get(id)?;
@@ -485,6 +493,7 @@ impl Fleet {
                         .session_id
                         .as_ref()
                         .and_then(|s| self.activity.get(s)),
+                    subagents,
                 }
             }
             Selection::Discovered(key_) => {
@@ -509,6 +518,7 @@ impl Fleet {
                     state: session.detail(),
                     cwd: session.cwd.as_deref(),
                     activity: session.session.as_ref().and_then(|s| self.activity.get(s)),
+                    subagents,
                 }
             }
         };
@@ -525,6 +535,12 @@ impl Fleet {
     /// How many sessions there are of each standing, whether listed or not.
     pub fn count(&self, standing: Standing) -> usize {
         self.all().filter(|k| self.standing(k) == standing).count()
+    }
+
+    /// How many subagents are running, in every session.
+    pub fn running_subagents(&self, now: SystemTime) -> usize {
+        let all = self.subagents.values();
+        all.map(|these| subagents::running(these, now)).sum()
     }
 
     pub fn total(&self) -> usize {
@@ -1006,6 +1022,15 @@ impl Fleet {
         self.activity.insert(session_id, activity);
     }
 
+    /// Record which subagents a session has had lately.
+    pub fn set_subagents(&mut self, session_id: String, subagents: Vec<Subagent>) {
+        if subagents.is_empty() {
+            self.subagents.remove(&session_id);
+        } else {
+            self.subagents.insert(session_id, subagents);
+        }
+    }
+
     /// Point new vessels at the cockpit's hook endpoint.
     pub fn set_hook_endpoint(&mut self, binary: PathBuf, socket: PathBuf) {
         self.hook_binary = Some(binary);
@@ -1147,6 +1172,7 @@ impl Fleet {
                 || found.iter().any(|d| d.session.as_ref() == Some(sid))
         };
         self.activity.retain(|sid, _| live(sid));
+        self.subagents.retain(|sid, _| live(sid));
         self.asked.retain(|sid, _| live(sid));
         self.seen.retain(live);
         self.surveyed.get_or_insert_with(Instant::now);
@@ -1426,6 +1452,8 @@ pub struct Row<'a> {
     pub note: Option<&'a str>,
     pub cwd: Option<&'a Path>,
     pub activity: Option<&'a Activity>,
+    /// Those it has had lately, whether running or not.
+    pub subagents: &'a [Subagent],
 }
 
 /// A session as it was when last looked at.
@@ -2111,6 +2139,36 @@ mod tests {
         assert!(fleet.rows()[0].fresh);
         fleet.tick();
         assert_eq!(fleet.take_changes(), []);
+    }
+
+    #[test]
+    fn subagents_are_counted_and_go_with_their_session() {
+        let now = SystemTime::now();
+        let one = Subagent {
+            id: "x".into(),
+            name: "Explore".into(),
+            started: now,
+            written: now,
+            done: false,
+            tool: None,
+            doing: None,
+            tokens: 0,
+        };
+        let done = Subagent {
+            done: true,
+            ..one.clone()
+        };
+        let mut fleet = Fleet::new(Geometry::new(80, 24), None);
+        fleet.set_discovered(vec![discovered("claude", "a"), discovered("claude", "b")]);
+        fleet.set_subagents("a".into(), vec![one.clone(), done]);
+        fleet.set_subagents("b".into(), vec![one]);
+        assert_eq!(fleet.running_subagents(now), 2);
+        assert_eq!(fleet.rows()[0].subagents.len(), 2);
+
+        fleet.set_subagents("b".into(), Vec::new());
+        assert_eq!(fleet.running_subagents(now), 1);
+        fleet.set_discovered(vec![discovered("claude", "b")]);
+        assert_eq!(fleet.running_subagents(now), 0);
     }
 
     #[test]
