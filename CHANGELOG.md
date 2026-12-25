@@ -6,11 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
 ### Added
 
 - **Subagents:** the details of a Claude Code or Codex session list the
   subagents it has running or has just had, with what each is doing. The fleet
-  and the header count those that are running.
+  and the header count those that are running. This has been tried with Claude
+  Code, but not yet with a live Codex session.
 
 ## [0.1.0] - 2026-12-24
 
@@ -35,5 +38,6 @@ The first release: one terminal for every AI coding agent on your machine.
 - **Risk log** of commands such as a force-push or `rm -rf`.
 - **Settings** for keys, colours, projects and notifications, applied live.
 
-[Unreleased]: https://github.com/jcyrus/armada/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/jcyrus/armada/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jcyrus/armada/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jcyrus/armada/releases/tag/v0.1.0
