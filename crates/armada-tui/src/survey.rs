@@ -17,6 +17,7 @@ use armada_tmux::{Hosted, Server};
 use crate::asking::question;
 use crate::fleet::Discovered;
 use crate::locate::{Locator, Place};
+use crate::subagents::{Crew, Subagent};
 
 /// How often to look for sessions started or stopped elsewhere.
 const DISCOVERY_INTERVAL: Duration = Duration::from_secs(3);
@@ -42,6 +43,11 @@ pub enum Finding {
         session_id: String,
         activity: Box<Activity>,
     },
+    /// The subagents one session has had lately.
+    Subagents {
+        session_id: String,
+        subagents: Vec<Subagent>,
+    },
 }
 
 /// A handle to the survey thread, which stops when this is dropped.
@@ -61,6 +67,8 @@ impl Survey {
             .spawn(move || {
                 let mut agents = agents();
                 let mut transcripts: HashMap<String, (TranscriptReader, Activity)> = HashMap::new();
+                // The subagents of each session, by its id.
+                let mut crews: HashMap<String, Crew> = HashMap::new();
                 // Sessions Armada started, followed until the cockpit exits:
                 // they may not have registered themselves yet.
                 let mut started: HashSet<String> = HashSet::new();
@@ -96,6 +104,15 @@ impl Survey {
                                 follow(&mut transcripts, &agents, f.agent, id);
                             }
                         }
+                        crews.retain(|id, _| open.contains(id.as_str()));
+                        for f in &found {
+                            if let Some(id) = &f.session
+                                && let Some(agent) = agents.iter_mut().find(|a| a.name() == f.agent)
+                            {
+                                let crew = crews.entry(id.clone()).or_default();
+                                crew.look(agent.as_mut(), id);
+                            }
+                        }
                         let found = locate(found, &mut locator);
                         silent = found
                             .iter()
@@ -113,6 +130,15 @@ impl Survey {
                             report(Finding::Activity {
                                 session_id: id.clone(),
                                 activity: Box::new(activity.clone()),
+                            });
+                        }
+                    }
+
+                    for (id, crew) in &mut crews {
+                        if let Some(subagents) = crew.news() {
+                            report(Finding::Subagents {
+                                session_id: id.clone(),
+                                subagents,
                             });
                         }
                     }

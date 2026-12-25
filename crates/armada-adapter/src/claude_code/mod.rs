@@ -12,18 +12,20 @@
 //! tool call twice.
 
 mod sessions;
+mod subagents;
 mod transcript;
 
 pub use sessions::{
     ExternalSession, ReportedStatus, STATUS_FRESH, SessionKind, default_sessions_dir, discover,
     discover_in,
 };
-pub use transcript::{default_projects_dir, transcript_in};
+pub use subagents::subagents_in;
+pub use transcript::{default_projects_dir, subagent_transcript_in, transcript_in};
 
 use std::time::SystemTime;
 
 use crate::transcript::TranscriptReader;
-use crate::{Agent, Found, short_duration, system};
+use crate::{Agent, Found, Subagent, short_duration, system};
 
 /// Claude Code, which keeps a registry of its running sessions.
 pub struct ClaudeCode;
@@ -59,6 +61,14 @@ impl Agent for ClaudeCode {
 
     fn transcript(&self, session: &str) -> TranscriptReader {
         transcript_in(session, default_projects_dir())
+    }
+
+    fn subagents(&mut self, session: &str) -> Vec<Subagent> {
+        subagents_in(session, &default_projects_dir())
+    }
+
+    fn subagent_transcript(&self, session: &str, id: &str) -> TranscriptReader {
+        subagent_transcript_in(session, id, default_projects_dir())
     }
 }
 

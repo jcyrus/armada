@@ -2,29 +2,57 @@
 
 use std::path::Path;
 
+use armada_adapter::short_duration;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
+use unicode_width::UnicodeWidthStr;
 
 use super::layout::padded;
 use super::text::{clip, clip_path, compact, fit, home_relative, meter, sparkline};
 use super::theme::Theme;
-use super::{heading, pane, ruled, summary};
+use super::{ago, heading, pane, ruled, summary, turning};
 use crate::app::App;
 use crate::fleet::{Row, Standing};
 use crate::palette::Command;
 use crate::repo::{Changes, FileChange};
+use crate::subagents::{Pace, Subagent, in_order, running};
 
 /// Labels are this wide, so that what they label lines up.
 const LABEL: usize = 9;
 
-fn split(area: Rect, app: &App) -> [Rect; 2] {
+/// Rows that a subagent takes. There is nothing more to say of one that is done.
+fn rows_of(pace: Pace) -> u16 {
+    match pace {
+        Pace::Done(_) => 1,
+        _ => 2,
+    }
+}
+
+/// The session itself, its subagents if it has any, and changed files.
+fn split(area: Rect, app: &App) -> [Rect; 3] {
     // As much as the files need, up to half.
     let files = app.changes().map_or(0, |c| c.files.len()) as u16 + 2;
     let files = files.clamp(5, (area.height / 2).max(5));
-    Layout::vertical([Constraint::Min(0), Constraint::Length(files)]).areas(area)
+    let row = app.fleet().selected_row();
+    let subagents = row.map_or(&[][..], |row| row.subagents);
+    let crew: u16 = in_order(subagents, app.now())
+        .iter()
+        .map(|(_, pace)| rows_of(*pace))
+        .sum();
+    // A third at most, as the session itself comes first.
+    let crew = match crew {
+        0 => 0,
+        n => (n + 2).min((area.height / 3).max(4)),
+    };
+    Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(crew),
+        Constraint::Length(files),
+    ])
+    .areas(area)
 }
 
 /// `told` means that the fleet beside it already says what the session is doing.
@@ -36,7 +64,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, told: bool) {
 /// `told` is `None` when there is no fleet beside it, only itself.
 fn draw_in(frame: &mut Frame, area: Rect, app: &App, block: Block, told: Option<bool>) {
     let theme = app.theme();
-    let [about, files] = split(area, app);
+    let [about, crew, files] = split(area, app);
     frame.render_widget(block, about);
     let inner = padded(about);
     let lines = match app.fleet().selected_row() {
@@ -47,6 +75,9 @@ fn draw_in(frame: &mut Frame, area: Rect, app: &App, block: Block, told: Option<
         )],
     };
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    if let Some(row) = app.fleet().selected_row().filter(|_| crew.height > 0) {
+        draw_subagents(frame, crew, app, row.subagents, told.is_none());
+    }
     draw_files(frame, files, app, told.is_none());
 }
 
@@ -59,7 +90,7 @@ pub fn draw_alone(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 pub fn hit(area: Rect, app: &App, place: Position) -> Option<usize> {
-    let inner = padded(split(area, app)[1]);
+    let inner = padded(split(area, app)[2]);
     let n = usize::from(inner.contains(place).then(|| place.y - inner.y)?);
     (n < app.changes()?.files.len()).then_some(n)
 }
@@ -206,6 +237,92 @@ fn gauge<'a>(theme: &Theme, label: Span<'a>, percent: u64, room: usize) -> Line<
     ])
 }
 
+fn draw_subagents(frame: &mut Frame, area: Rect, app: &App, all: &[Subagent], boxed: bool) {
+    let theme = app.theme();
+    let name = heading(theme, "SUBAGENTS", false);
+    let mut block = if boxed {
+        pane(theme, name, false)
+    } else {
+        ruled(theme, name, false)
+    };
+    let n = running(all, app.now());
+    if n > 0 {
+        let mut count = Line::styled(format!(" {n} running "), theme.text());
+        if !boxed {
+            count.push_span(Span::styled("─", theme.line()));
+        }
+        block = block.title(count.right_aligned());
+    }
+    let inner = padded(area);
+    let listed = in_order(all, app.now());
+    let mut lines = Vec::new();
+    for (i, (subagent, pace)) in listed.iter().enumerate() {
+        let left = usize::from(inner.height).saturating_sub(lines.len());
+        // The last row is kept for saying how many there was no room for.
+        let last = i + 1 == listed.len();
+        if usize::from(rows_of(*pace)) + usize::from(!last) > left {
+            let more = format!("  and {} more", listed.len() - i);
+            lines.push(Line::styled(more, theme.faint()));
+            break;
+        }
+        lines.extend(subagent_lines(app, subagent, *pace, inner.width.into()));
+    }
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// What one was asked to do and for how long it has been at it, and under that
+/// what it is doing now and the tokens it has written.
+fn subagent_lines(app: &App, of: &Subagent, pace: Pace, width: usize) -> Vec<Line<'static>> {
+    let theme = app.theme();
+    let (mark, style, time) = match pace {
+        Pace::Running(time) => (turning(app), theme.text(), short_duration(time)),
+        Pace::Quiet(time) => (
+            "○",
+            theme.faint(),
+            format!("quiet {}", short_duration(time)),
+        ),
+        Pace::Done(_) => {
+            let time = match ago(app, of.written) {
+                now if now == "now" => now,
+                time => format!("{time} ago"),
+            };
+            ("✓", theme.faint(), time)
+        }
+    };
+    let line = |mark: &str, text: &str, style: Style, end: String| {
+        let room = width.saturating_sub(3 + end.width());
+        Line::from(vec![
+            Span::styled(format!("{mark} "), theme.faint()),
+            Span::styled(format!("{} ", fit(text, room)), style),
+            Span::styled(end, theme.faint()),
+        ])
+    };
+    let mut lines = vec![line(mark, &of.name, style, time)];
+    if rows_of(pace) > 1 {
+        let doing = match (&of.tool, &of.doing) {
+            (Some(tool), doing) => {
+                let tool = tool.rsplit("__").next().unwrap_or(tool);
+                match doing {
+                    Some(doing) => format!("{tool}: {}", in_brief(doing)),
+                    None => tool.to_string(),
+                }
+            }
+            (None, _) => "starting".into(),
+        };
+        lines.push(line(" ", &doing, theme.faint(), compact(of.tokens)));
+    }
+    lines
+}
+
+/// The name of a file, if that is what it is, as its folders would take all the
+/// room there is.
+fn in_brief(target: &str) -> &str {
+    let path = target.starts_with('/') && !target.contains(char::is_whitespace);
+    let name = target.rsplit('/').next().filter(|name| !name.is_empty());
+    name.filter(|_| path).unwrap_or(target)
+}
+
 fn draw_files(frame: &mut Frame, area: Rect, app: &App, boxed: bool) {
     let theme = app.theme();
     let name = heading(theme, "CHANGED FILES", false);
@@ -290,7 +407,7 @@ pub fn file_line<'a>(app: &App, all: &Changes, file: &'a FileChange, width: usiz
     };
     let [added, removed] = counts;
     let path = clip_path(&file.path, room);
-    let gap = " ".repeat(room.saturating_sub(unicode_width::UnicodeWidthStr::width(&*path)));
+    let gap = " ".repeat(room.saturating_sub(path.width()));
     Line::from(vec![
         Span::styled(format!("{} ", file.status), style),
         Span::styled(if own { "◆ " } else { "  " }, theme.strong()),

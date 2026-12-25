@@ -162,3 +162,118 @@ fn files_an_agent_changes_and_when_it_spends_are_read_for_each() {
         assert_eq!(activity.hourly, [(20_811 * 24 + 1, 7)].into());
     }
 }
+
+/// Make a file look as if it was last written this long ago.
+fn age(dir: &Dir, path: &str, secs: u64) {
+    let file = fs::File::options()
+        .write(true)
+        .open(dir.0.join(path))
+        .unwrap();
+    let then = std::time::SystemTime::now() - Duration::from_secs(secs);
+    file.set_modified(then).unwrap();
+}
+
+#[test]
+fn claude_subagents_are_listed_with_what_is_known_of_them() {
+    let dir = Dir::new("claude-sub");
+    let at = |file: &str| format!("p/s/subagents/{file}");
+    for (id, note, written, noted) in [
+        (
+            "done",
+            r#"{"description":"Review it","agentType":"Explore","finished":true}"#,
+            60,
+            60,
+        ),
+        (
+            "running",
+            r#"{"description":" ","agentType":"Plan"}"#,
+            0,
+            60,
+        ),
+        (
+            "resumed",
+            r#"{"description":"Again","finished":true}"#,
+            0,
+            60,
+        ),
+        ("half", r#"{"descr"#, 0, 0),
+        ("stale", r#"{"description":"Long ago"}"#, 3600, 3600),
+    ] {
+        let (log, meta) = (
+            at(&format!("agent-{id}.jsonl")),
+            at(&format!("agent-{id}.meta.json")),
+        );
+        dir.write(&log, &["{}"]);
+        dir.write(&meta, &[note]);
+        age(&dir, &log, written);
+        age(&dir, &meta, noted);
+    }
+    dir.write(&at("agent-bare.jsonl"), &["{}"]);
+    dir.write(&at("agent-done.forked-skill.json"), &["{}"]);
+    dir.write(&at("model-calls/calls.jsonl.record"), &["{}"]);
+
+    let mut found = claude_code::subagents_in("s", &dir.0);
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+    let seen: Vec<_> = found
+        .iter()
+        .map(|s| (&*s.id, s.name.as_deref(), s.kind.as_deref(), s.finished))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("bare", None, None, false),
+            ("done", Some("Review it"), Some("Explore"), true),
+            ("half", None, None, false),
+            ("resumed", Some("Again"), None, false),
+            ("running", None, Some("Plan"), false),
+        ]
+    );
+    assert!(claude_code::subagents_in("other", &dir.0).is_empty());
+}
+
+#[test]
+fn a_claude_subagent_is_followed_in_its_own_right() {
+    let dir = Dir::new("claude-sub-read");
+    let path = "p/s/subagents/agent-a.jsonl";
+    let working = r#"{"type":"assistant","isSidechain":true,"message":{"id":"m","model":"model-x","stop_reason":"tool_use","usage":{"output_tokens":7},"content":[{"type":"tool_use","name":"Bash","input":{"command":"cargo test"}}]}}"#;
+    dir.write(path, &[working]);
+    let mut reader = claude_code::subagent_transcript_in("s", "a", &dir.0);
+    let mut activity = Activity::default();
+    activity.apply_all(&reader.poll());
+    assert_eq!(activity.phase, Some(Phase::Working));
+    assert_eq!(activity.model.as_deref(), Some("model-x"));
+    assert_eq!(activity.last_tool.as_deref(), Some("Bash"));
+    assert_eq!(activity.doing.as_deref(), Some("cargo test"));
+
+    let answer = r#"{"type":"assistant","isSidechain":true,"message":{"id":"n","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}}"#;
+    dir.write(path, &[working, answer]);
+    activity.apply_all(&reader.poll());
+    assert_eq!(activity.phase, Some(Phase::Idle));
+}
+
+#[test]
+fn a_codex_subagent_says_whose_it_is() {
+    let dir = Dir::new("codex-helper");
+    let file = format!("2026/12/23/rollout-x-{THREAD}.jsonl");
+    dir.write(
+        &file,
+        &[
+            r#"{"type":"session_meta","payload":{"cwd":"/x","session_id":"root","thread_source":"subagent","source":{"subagent":{"thread_spawn":{"parent_thread_id":"asker","agent_path":"/root/auth_reviewer","agent_nickname":"Mencius","agent_role":null}}}}}"#,
+        ],
+    );
+    let rollouts = codex::Rollouts::new(&dir.0);
+    let helper = rollouts.helper(THREAD).unwrap();
+    assert_eq!(helper.of, ["root", "asker"]);
+    assert_eq!(helper.subagent.name.as_deref(), Some("auth reviewer"));
+    assert_eq!(helper.subagent.kind, None);
+    assert!(rollouts.thread(THREAD, 7).is_none());
+
+    // The reviewer that answers permission requests is nobody's subagent.
+    dir.write(
+        &file,
+        &[
+            r#"{"type":"session_meta","payload":{"cwd":"/x","session_id":"root","thread_source":"guardian_review","source":{"subagent":{"other":"guardian"}}}}"#,
+        ],
+    );
+    assert!(rollouts.helper(THREAD).is_none());
+}

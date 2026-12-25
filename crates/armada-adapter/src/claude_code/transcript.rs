@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::activity::{Phase, ToolKind, TranscriptEvent, Usage};
+use super::subagents::dir_of;
+use crate::activity::{Phase, ToolKind, TranscriptEvent, Usage, tool_target};
 use crate::time::parse_utc;
 use crate::transcript::{Format, TranscriptReader};
 
@@ -11,6 +12,8 @@ use crate::transcript::{Format, TranscriptReader};
 #[derive(Debug)]
 pub struct Projects {
     dir: PathBuf,
+    /// The session it is a subagent of, if it is one.
+    parent: Option<String>,
     /// Usage already counted, by message id.
     ///
     /// One reply is written as one record *per content block*, and every one of
@@ -28,6 +31,23 @@ pub fn transcript_in(
         session_id,
         Projects {
             dir: projects_dir.into(),
+            parent: None,
+            counted: HashMap::new(),
+        },
+    )
+}
+
+/// Follow a subagent of a session.
+pub fn subagent_transcript_in(
+    session_id: impl Into<String>,
+    subagent: impl Into<String>,
+    projects_dir: impl Into<PathBuf>,
+) -> TranscriptReader {
+    TranscriptReader::new(
+        subagent,
+        Projects {
+            dir: projects_dir.into(),
+            parent: Some(session_id.into()),
             counted: HashMap::new(),
         },
     )
@@ -43,6 +63,10 @@ impl Format for Projects {
     /// session in `/tmp` on macOS lands in `-private-tmp`, and symlinked
     /// project directories would go similarly wrong.
     fn locate(&self, session: &str) -> Option<PathBuf> {
+        if let Some(parent) = &self.parent {
+            let file = dir_of(parent, &self.dir)?.join(format!("agent-{session}.jsonl"));
+            return file.is_file().then_some(file);
+        }
         let name = format!("{session}.jsonl");
         std::fs::read_dir(&self.dir)
             .ok()?
@@ -67,7 +91,7 @@ impl Format for Projects {
         };
         let flag = |k: &str| record.get(k).and_then(Value::as_bool) == Some(true);
         // A subagent's own turns say nothing about the session's.
-        let own = !flag("isSidechain") && !flag("isMeta");
+        let own = flag("isSidechain") == self.parent.is_some() && !flag("isMeta");
         let content = message.get("content");
 
         for block in content.and_then(Value::as_array).into_iter().flatten() {
@@ -88,6 +112,7 @@ impl Format for Projects {
                 name: name.to_string(),
                 kind: ToolKind::classify(name, input),
             });
+            out.extend(tool_target(input).map(TranscriptEvent::Doing));
         }
 
         if let Some(usage) = message.get("usage") {

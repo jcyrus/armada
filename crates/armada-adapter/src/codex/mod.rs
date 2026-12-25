@@ -18,12 +18,20 @@ pub use threads::{Terminal, Thread, assign};
 
 use crate::system::{self, Process};
 use crate::transcript::TranscriptReader;
-use crate::{Agent, Found};
+use crate::{Agent, Found, Subagent};
 
 pub fn codex_home() -> PathBuf {
     std::env::var_os("CODEX_HOME")
         .filter(|d| !d.is_empty())
         .map_or_else(|| crate::home().join(".codex"), PathBuf::from)
+}
+
+/// A thread that a session opened for a subagent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Helper {
+    /// The sessions it is working for: the first, and the one that asked.
+    pub of: Vec<String>,
+    pub subagent: Subagent,
 }
 
 pub struct Codex {
@@ -38,6 +46,8 @@ pub struct Codex {
     holders: HashMap<String, i32>,
     /// Open threads that have been written to, by id.
     threads: HashMap<String, Thread>,
+    /// Those opened for subagents. Kept apart, as no terminal shows one.
+    helpers: HashMap<String, Helper>,
     /// The thread last matched to each terminal, by process.
     matched: HashMap<i32, String>,
 }
@@ -51,6 +61,7 @@ impl Default for Codex {
             terminals: Vec::new(),
             holders: HashMap::new(),
             threads: HashMap::new(),
+            helpers: HashMap::new(),
             matched: HashMap::new(),
         }
     }
@@ -112,12 +123,16 @@ impl Codex {
     fn read_threads(&mut self) {
         let holders = &self.holders;
         self.threads.retain(|id, _| holders.contains_key(id));
+        self.helpers.retain(|id, _| holders.contains_key(id));
         let rollouts = Rollouts::new(self.home.join("sessions"));
         for (id, holder) in holders {
-            if !self.threads.contains_key(id)
-                && let Some(thread) = rollouts.thread(id, *holder)
-            {
+            if self.threads.contains_key(id) || self.helpers.contains_key(id) {
+                continue;
+            }
+            if let Some(thread) = rollouts.thread(id, *holder) {
                 self.threads.insert(id.clone(), thread);
+            } else if let Some(helper) = rollouts.helper(id) {
+                self.helpers.insert(id.clone(), helper);
             }
         }
     }
@@ -164,6 +179,14 @@ impl Agent for Codex {
 
     fn transcript(&self, session: &str) -> TranscriptReader {
         transcript_in(session, self.home.join("sessions"))
+    }
+
+    fn subagents(&mut self, session: &str) -> Vec<Subagent> {
+        self.helpers
+            .values()
+            .filter(|h| h.of.iter().any(|id| id == session))
+            .map(|h| h.subagent.clone())
+            .collect()
     }
 }
 

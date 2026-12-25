@@ -5,7 +5,8 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
-use super::Thread;
+use super::{Helper, Thread};
+use crate::Subagent;
 use crate::activity::{Limit, Phase, ToolKind, TranscriptEvent, Usage};
 use crate::time::{civil, parse_utc};
 use crate::transcript::{Format, TranscriptReader};
@@ -30,15 +31,8 @@ impl Rollouts {
     /// What a thread is, from the first record of its file. `None` if it has
     /// none yet, or is one Codex started for itself.
     pub fn thread(&self, id: &str, holder: i32) -> Option<Thread> {
-        // The record carries the whole system prompt, so it is long, but it
-        // must not be possible for it to be unboundedly so.
-        let mut first = String::new();
-        BufReader::new(File::open(self.locate(id)?).ok()?.take(1 << 22))
-            .read_line(&mut first)
-            .ok()?;
-        let record: Value = serde_json::from_str(&first).ok()?;
-        let meta = record.get("payload")?;
-        if is_helper(meta) {
+        let meta = self.meta(id)?;
+        if is_helper(&meta) {
             return None;
         }
         Some(Thread {
@@ -47,6 +41,46 @@ impl Rollouts {
             cwd: PathBuf::from(meta.get("cwd")?.as_str()?),
             created: created(id)?,
         })
+    }
+
+    /// What a thread that a session opened for a subagent is.
+    pub fn helper(&self, id: &str) -> Option<Helper> {
+        let meta = self.meta(id)?;
+        let spawn = meta.pointer("/source/subagent/thread_spawn")?;
+        let text = |of: &Value, k: &str| {
+            let text = of.get(k)?.as_str()?.trim();
+            (!text.is_empty()).then(|| text.to_string())
+        };
+        // `/root/auth_reviewer`, which says more than the likes of "Mencius".
+        let task = text(spawn, "agent_path")
+            .and_then(|path| Some(path.rsplit('/').next()?.replace('_', " ")))
+            .filter(|task| !task.is_empty());
+        Some(Helper {
+            // A subagent's own subagents are of the same session.
+            of: [text(&meta, "session_id"), text(spawn, "parent_thread_id")]
+                .into_iter()
+                .flatten()
+                .collect(),
+            subagent: Subagent {
+                id: id.to_string(),
+                name: task.or_else(|| text(spawn, "agent_nickname")),
+                kind: text(spawn, "agent_role"),
+                started: created(id)?,
+                finished: false,
+            },
+        })
+    }
+
+    /// The first record of a thread's file.
+    fn meta(&self, id: &str) -> Option<Value> {
+        // The record carries the whole system prompt, so it is long, but it
+        // must not be possible for it to be unboundedly so.
+        let mut first = String::new();
+        BufReader::new(File::open(self.locate(id)?).ok()?.take(1 << 22))
+            .read_line(&mut first)
+            .ok()?;
+        let mut record: Value = serde_json::from_str(&first).ok()?;
+        Some(record.get_mut("payload")?.take())
     }
 }
 

@@ -7,6 +7,8 @@ use std::time::{Duration, SystemTime};
 pub enum TranscriptEvent {
     /// The agent invoked a tool.
     ToolUse { name: String, kind: ToolKind },
+    /// What the tool just invoked was given to work on.
+    Doing(String),
     /// The agent changed this file with one of its own tools.
     Edited(PathBuf),
     /// When the usage that follows was spent.
@@ -91,6 +93,19 @@ impl ToolKind {
     }
 }
 
+/// What a tool is about to work on, in one line.
+///
+/// The interesting field differs per tool, and the point is a line a human can
+/// judge at a glance — `git push --force`, not a JSON blob.
+pub fn tool_target(input: &serde_json::Value) -> Option<String> {
+    ["command", "file_path", "path", "pattern", "url", "skill"]
+        .iter()
+        .filter_map(|key| input.get(key)?.as_str())
+        .map(str::trim)
+        .find(|v| !v.is_empty())
+        .map(String::from)
+}
+
 /// Token accounting for a single assistant turn.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {
@@ -168,6 +183,8 @@ pub struct Activity {
     pub turns: u64,
     /// The most recent tool call, for the "what is it doing right now" line.
     pub last_tool: Option<String>,
+    /// What that was given to work on, if it can be said in a line.
+    pub doing: Option<String>,
     pub model: Option<String>,
     /// Tokens in the model's context, and how many fit if the agent says.
     pub context: Option<(u64, Option<u64>)>,
@@ -185,6 +202,7 @@ impl Activity {
             TranscriptEvent::ToolUse { name, kind } => {
                 *self.tools.entry(name.clone()).or_default() += 1;
                 self.last_tool = Some(name.clone());
+                self.doing = None;
                 match kind {
                     ToolKind::Skill(skill) => {
                         *self.skills.entry(skill.clone()).or_default() += 1;
@@ -195,6 +213,7 @@ impl Activity {
                     ToolKind::Builtin => {}
                 }
             }
+            TranscriptEvent::Doing(target) => self.doing = Some(target.clone()),
             TranscriptEvent::Edited(file) => {
                 self.edited.insert(file.clone());
                 self.last_edited = Some(file.clone());

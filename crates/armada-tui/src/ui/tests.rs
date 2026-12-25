@@ -26,6 +26,7 @@ use crate::locate::Place;
 use crate::repo::{Changes, FileChange, RepoEvent};
 use crate::shell::Shell;
 use crate::spawn::SpawnPrompt;
+use crate::subagents::Subagent;
 use crate::timeline::{Entry, Kind};
 use crate::worktree::Spent;
 
@@ -240,6 +241,58 @@ fn the_cockpit_at_every_size() {
     for (name, size) in [("wide", WIDE), ("usual", USUAL), ("small", SMALL)] {
         matches(name, &staged(size), size);
     }
+}
+
+/// Give the selected session subagents: these many running, one that has gone
+/// quiet and one that is done.
+fn with_subagents(mut app: App, running: u64) -> App {
+    let one = |id: String, name: &str, started: u64, written: u64| Subagent {
+        id,
+        name: name.into(),
+        started: noon() - Duration::from_secs(started),
+        written: noon() - Duration::from_secs(written),
+        done: false,
+        tool: Some("Bash".into()),
+        doing: Some("cargo test --workspace --all-features".into()),
+        tokens: 41_200,
+    };
+    let mut all: Vec<_> = (0..running)
+        .map(|i| one(format!("r{i}"), "Review auth changes", 200 - i, 2))
+        .collect();
+    all[0].tool = Some("Read".into());
+    all[0].doing = Some("/work/reef/src/a/long/way/down/app.rs".into());
+    all.push(one("q".into(), "Explore", 900, 400));
+    all.push(Subagent {
+        done: true,
+        ..one(
+            "d".into(),
+            "Verify the model ids against the documentation",
+            900,
+            130,
+        )
+    });
+    app.fleet_mut().set_subagents("reef".into(), all);
+    app
+}
+
+#[test]
+fn subagents_are_shown_with_their_session() {
+    matches("subagents", &with_subagents(staged(WIDE), 2), WIDE);
+    matches("subagents-usual", &with_subagents(staged(USUAL), 2), USUAL);
+    let mut app = with_subagents(staged(USUAL), 9);
+    keys(&mut app, b"i");
+    matches("subagents-many", &app, USUAL);
+
+    // Files are still found under them.
+    let app = with_subagents(staged(WIDE), 2);
+    let shown = text(&drawn(&app, WIDE));
+    let y = shown
+        .lines()
+        .position(|l| l.contains("src/old.rs"))
+        .unwrap();
+    let screen = ratatui::layout::Rect::new(0, 0, WIDE.0, WIDE.1);
+    let hit = super::hit(&app, screen, Position::new(WIDE.0 - 10, y as u16));
+    assert_eq!(hit, Some(super::Hit::File(1)));
 }
 
 #[test]
