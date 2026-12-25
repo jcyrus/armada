@@ -1591,6 +1591,20 @@ impl Discovered {
     }
 }
 
+/// A row's identity, so the cursor survives the list changing around it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Selection {
+    Owned(VesselId),
+    Discovered(String),
+}
+
+impl Discovered {
+    /// Stable across refreshes, and unique across agents.
+    fn key(&self) -> String {
+        format!("{}:{}", self.agent, self.key)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2190,19 +2204,5 @@ mod tests {
         fleet.select_next();
         fleet.select_prev();
         assert!(fleet.selected().is_none());
-    }
-}
-
-/// A row's identity, so the cursor survives the list changing around it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Selection {
-    Owned(VesselId),
-    Discovered(String),
-}
-
-impl Discovered {
-    /// Stable across refreshes, and unique across agents.
-    fn key(&self) -> String {
-        format!("{}:{}", self.agent, self.key)
     }
 }
