@@ -4,27 +4,27 @@
  ▌● reef                  claude  │May I run this?                                                               │
  ▌  wants to use Bash: car… tmux  │>                                                                             │
                                   │                                                                              │
-  WORKING 1                       │                                                                              │
-  ◐ harbour  ╭ HELP ────────────────────────────────────────────────────────────────────────────────╮            │
-    Bash: pnp│ n      start a session                     ^]     while typing: back to the fleet    │            │
-             │ N      start another in its directory      ⇧PgUp  while typing: scroll back          │            │
-  IDLE 3     │ ⏎      type into the selected session      ^\     while typing: next that needs you  │            │
-  ○ lagoon   │ z      zoom it to the whole screen         click  select, or type into a terminal    │            │
-    no recent│ s      type into your shell                drag   copy text from a terminal          │            │
-  ○ a-name-th│ S      put the shell away                                                            │            │
-    no recent│ Z      your shell on the whole screen      ●      asks for something, or finished    │            │
-  ○ 潮汐     │ g      go to the next that needs you       ◐      working, as it reports             │            │
-    no recent│ w      watch every terminal at once        ◐      working, as far as can be told     │            │
-             │ f      changed files and their diffs       ○      idle                               │            │
-             │ t      timeline of every agent             ◆      file the agent edited itself       │            │
-             │ i      details of the selected session                                               │            │
-             │ /      filter the fleet                    Armada only watches. Agents ask for       │            │
-             │ ^P     find a session or command           permission themselves, and you answer     │            │
-             │ j ↓    select the next session             them in their own terminal.               │            │
-             │ k ↑    select the previous session                                                   │            │
-             │ PgUp   scroll back                         Risky commands are logged in              │            │
-             │ PgDn   scroll forward                      no file, as it cannot be opened           │            │
-             │ x      stop the selected session                                                     │            │
+  WORKING 1  ╭ HELP ────────────────────────────────────────────────────────────────────────────────╮            │
+  ◐ harbour  │ n      start a session                     ^]     while typing: back to the fleet    │            │
+    Bash: pnp│ N      start another in its directory      ⇧PgUp  while typing: scroll back          │            │
+             │ ⏎      type into the selected session      ^\     while typing: next that needs you  │            │
+  IDLE 3     │ z      zoom it to the whole screen         click  select, or type into a terminal    │            │
+  ○ lagoon   │ s      type into your shell                drag   copy text from a terminal          │            │
+    no recent│ S      put the shell away                  ^T     inside Codex: open transcript      │            │
+  ○ a-name-th│ Z      your shell on the whole screen      PgUp   in Codex transcript: page up       │            │
+    no recent│ g      go to the next that needs you                                                 │            │
+  ○ 潮汐     │ w      watch every terminal at once        ●      asks for something, or finished    │            │
+    no recent│ f      changed files and their diffs       ◐      working, as it reports             │            │
+             │ t      timeline of every agent             ◐      working, as far as can be told     │            │
+             │ i      details of the selected session     ○      idle                               │            │
+             │ T      read recent Codex messages          ◆      file the agent edited itself       │            │
+             │ /      filter the fleet                                                              │            │
+             │ ^P     find a session or command           Armada only watches. Agents ask for       │            │
+             │ j ↓    select the next session             permission themselves, and you answer     │            │
+             │ k ↑    select the previous session         them in their own terminal.               │            │
+             │ PgUp   scroll back                                                                   │            │
+             │ PgDn   scroll forward                      Risky commands are logged in              │            │
+             │ x      stop the selected session           no file, as it cannot be opened           │            │
              │ d      dismiss a finished session                                                    │            │
              │ D      dismiss every finished session                                                │            │
              │ m      mouse on or off in Armada                                                     │            │

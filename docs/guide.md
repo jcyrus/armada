@@ -66,6 +66,17 @@ The wheel scrolls the terminal it is over. `PgUp` and `PgDn` scroll the selected
 while you type into it. An agent that fills the screen, as Claude Code can, keeps its own history, so
 the wheel and `PgUp` are passed on to it.
 
+Armada starts and resumes Codex with `--no-alt-screen` so tmux can keep scrollback.
+For Codex started elsewhere, add the same flag when launching it. In an existing session
+with no scrollback, press `Enter` to focus Codex, then `Ctrl-T` to open its transcript.
+Use `PgUp` and `PgDn` without Shift there, and `q` to close it.
+
+From the fleet, select a Codex session and press `T` to read its recent messages in Armada.
+This also works for a discovered session once Armada has matched it to a Codex rollout.
+Scroll with the wheel, arrows, or page keys. `Home` and `End` jump to either end.
+Press `Esc` to close and reopen to refresh. The snapshot reads completed text messages
+from the last 16 MiB of the rollout and omits tool output and images.
+
 To copy, drag over a terminal. The text is copied when you let go, while typing as well as from the fleet, and
 never includes the panes beside it. To copy something older, scroll back to it first; a selection
 covers one screen.

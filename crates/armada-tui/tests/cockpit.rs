@@ -166,6 +166,13 @@ impl Cockpit {
         self.keys(format!("\x1b[<64;{x};{y}M").as_bytes());
     }
 
+    fn replace_command(&mut self, command: &str) {
+        self.keys(b"\t");
+        // Clear even the longest default when Codex is first on PATH.
+        self.keys(&[0x7f; "codex --no-alt-screen".len()]);
+        self.keys(command.as_bytes());
+    }
+
     /// Start `command` in the first directory offered, and step out of it.
     #[track_caller]
     fn start(&mut self, command: &str) {
@@ -179,8 +186,7 @@ impl Cockpit {
     fn start_typing(&mut self, command: &str) {
         self.keys(b"n");
         self.expect("START A");
-        self.keys(b"\t\x7f\x7f\x7f\x7f\x7f\x7f");
-        self.keys(command.as_bytes());
+        self.replace_command(command);
         self.expect(&format!("run  {command}"));
         self.keys(b"\r");
         self.expect(&format!("\u{b7} {command}"));
@@ -678,7 +684,8 @@ fn a_session_started_from_a_path_takes_keys_at_once_and_its_text_can_be_copied()
     c.expect("START A");
     c.keys(b"~/elsewhere/co\t");
     c.expect("dir  ~/elsewhere/cove/");
-    c.keys(b"\t\x7f\x7f\x7f\x7f\x7f\x7fsh\r");
+    c.replace_command("sh");
+    c.keys(b"\r");
     c.expect("back to the fleet");
     c.keys(b"clear; pwd; echo copy-$((40+2)) this; cat\r");
     c.expect("elsewhere/cove");
@@ -709,7 +716,8 @@ fn a_session_started_from_a_path_takes_keys_at_once_and_its_text_can_be_copied()
 
     c.keys(b"N");
     c.expect("START A");
-    c.keys(b"\t\x7f\x7f\x7f\x7f\x7f\x7fsh\r");
+    c.replace_command("sh");
+    c.keys(b"\r");
     c.expect("2 agents");
     c.keys(b"clear; pwd\r");
     c.expect("elsewhere/cove");
@@ -738,7 +746,8 @@ fn a_session_can_have_a_worktree_of_its_own() {
     let open = |c: &mut Cockpit, branch: &str| {
         c.keys(b"n");
         c.expect("START A");
-        c.keys(b"\t\x7f\x7f\x7f\x7f\x7f\x7fsh\x17");
+        c.replace_command("sh");
+        c.keys(b"\x17");
         c.keys(branch.as_bytes());
         c.expect(&format!("on branch {branch}"));
         c.keys(b"\r");

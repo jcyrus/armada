@@ -440,7 +440,7 @@ impl Fleet {
         self.external.iter().find(|e| e.key() == key)
     }
 
-    fn session_id(&self, key: &Selection) -> Option<&str> {
+    pub fn session_id(&self, key: &Selection) -> Option<&str> {
         match key {
             Selection::Owned(id) => self.get(id)?.session_id.as_deref(),
             Selection::Discovered(key) => self.external(key)?.session.as_deref(),

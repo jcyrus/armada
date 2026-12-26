@@ -353,7 +353,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             ("⏎", "go to its session"),
             ("Esc", "back to the fleet"),
         ],
-        Mode::Help | Mode::Details => &[("Esc", "close")],
+        Mode::Transcript(_) | Mode::Help | Mode::Details => &[("Esc", "close")],
         Mode::Fleet if app.in_wall() => {
             fleet_keys = vec![
                 ("↑↓←→", "select"),

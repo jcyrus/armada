@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::conversation::Conversation;
+use armada_adapter::codex::{Message, Rollouts, codex_home};
 use armada_adapter::system::Running;
 use armada_core::Geometry;
 use armada_pty::SharedGrid;
@@ -81,6 +83,7 @@ enum Wake {
     Repo(RepoEvent),
     /// How asking a session to stop went.
     Ended(String),
+    Transcript(String, io::Result<(Vec<Message>, bool)>),
     /// Text was to be copied, and whether a program here took it.
     Copied(String, bool),
     /// A worktree was to be made, for a session to start in.
@@ -134,6 +137,7 @@ pub enum Mode {
     Timeline(usize),
     /// Reading about the selected session.
     Details,
+    Transcript(Box<Conversation>),
     Help,
 }
 
@@ -838,8 +842,16 @@ impl App {
                 if oldest && current && target.back < self.back {
                     self.back = target.back;
                     if target.back == 0 {
-                        self.status =
-                            Some("nothing to scroll: this agent keeps its own history".into());
+                        let hint = if self
+                            .fleet
+                            .selected_row()
+                            .is_some_and(|r| r.agent == "codex")
+                        {
+                            "In Codex, press Ctrl-T for the transcript, then PgUp/PgDn"
+                        } else {
+                            "nothing to scroll: this agent keeps its own history"
+                        };
+                        self.status = Some(hint.into());
                     }
                 }
                 self.lost.retain(|t| !t.same_pane(&target));
@@ -879,6 +891,14 @@ impl App {
                 return Ok(false);
             }
             Wake::Repo(event) => self.on_repo(event),
+            Wake::Transcript(id, result) => {
+                if let Mode::Transcript(view) = &mut self.mode
+                    && view.id == id
+                {
+                    view.loaded(result);
+                    view.resize(self.terminal_size);
+                }
+            }
             Wake::Ended(message) => self.status = Some(message),
             Wake::Copied(text, taken) => self.copied(&text, taken)?,
             Wake::Worktree {
@@ -1499,6 +1519,13 @@ impl App {
                     self.perform(command);
                 }
             },
+            Mode::Transcript(_) => {
+                if self.closes(key, &Command::Transcript) {
+                    self.mode = Mode::Fleet;
+                } else if let Mode::Transcript(view) = &mut self.mode {
+                    view.navigate(key);
+                }
+            }
             Mode::Files(_) => self.on_files_key(key),
             Mode::Timeline(selected) => {
                 let last = self.timeline.len().saturating_sub(1);
@@ -1775,6 +1802,7 @@ impl App {
             Command::Wall => self.wall = !self.wall,
             Command::Files => self.open_files(0),
             Command::Timeline => self.mode = Mode::Timeline(0),
+            Command::Transcript => self.open_transcript(),
             Command::Details => self.mode = Mode::Details,
             Command::Filter => {
                 self.wall = false;
@@ -1803,6 +1831,30 @@ impl App {
                 }
             }
         }
+    }
+
+    fn open_transcript(&mut self) {
+        let Some(row) = self.fleet.selected_row().filter(|r| r.agent == "codex") else {
+            self.status = Some("Select a Codex session to read its messages".into());
+            return;
+        };
+        let Some(id) = self
+            .fleet
+            .selection()
+            .and_then(|key| self.fleet.session_id(key))
+            .map(str::to_owned)
+        else {
+            self.status = Some("No linked rollout yet. Try Ctrl-T inside Codex.".into());
+            return;
+        };
+        let mut view = Conversation::loading(id.clone(), row.label.into());
+        view.resize(self.terminal_size);
+        self.mode = Mode::Transcript(Box::new(view));
+        let tx = self.waker.clone();
+        std::thread::spawn(move || {
+            let result = Rollouts::new(codex_home().join("sessions")).messages(&id);
+            drop(tx.send(Wake::Transcript(id, result)));
+        });
     }
 
     fn open_files(&mut self, selected: usize) {
@@ -1838,6 +1890,10 @@ impl App {
         }
         let area = self.area();
         match &mut self.mode {
+            Mode::Transcript(view) => {
+                view.scroll(-step * NOTCH);
+                return;
+            }
             Mode::Spawn(prompt) if step == 0 => {
                 let outcome = match ui::spawn_hit(area, prompt, place) {
                     Some(SpawnHit::Directory(i)) => prompt.pick_dir(i),
@@ -2007,6 +2063,9 @@ impl App {
             return Ok(false);
         }
         self.terminal_size = size;
+        if let Mode::Transcript(view) = &mut self.mode {
+            view.resize(size);
+        }
 
         self.fleet.resize_all(preview_geometry(size));
         // The pane being typed into may have no room beside the fleet now.
