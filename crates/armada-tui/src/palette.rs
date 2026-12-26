@@ -24,6 +24,7 @@ pub enum Command {
     Wall,
     Files,
     Details,
+    Transcript,
     Timeline,
     Filter,
     Palette,
@@ -131,6 +132,13 @@ pub const ACTIONS: &[Action] = &[
         "",
         "details of the selected session",
         Command::Details,
+    ),
+    action(
+        "transcript",
+        "T",
+        "",
+        "read recent Codex messages",
+        Command::Transcript,
     ),
     action("filter", "/", "", "filter the fleet", Command::Filter),
     action(

@@ -6,6 +6,7 @@
 //! server they all share, and only some hold their own. So a terminal is looked
 //! for first, and matched to a thread afterwards.
 
+mod messages;
 mod rollout;
 mod threads;
 
@@ -13,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+pub use messages::Message;
 pub use rollout::{Rollouts, transcript_in};
 pub use threads::{Terminal, Thread, assign};
 

@@ -10,15 +10,15 @@
                 │ f      changed files and their diffs         │
   IDLE 3        │ t      timeline of every agent               │
   ○ lagoon      │ i      details of the selected session       │           agy
-    no recent st│ /      filter the fleet                      │          tmux
-  ○ a-name-that-│ ^P     find a session or command             │        claude
-    no recent st│ j ↓    select the next session               │     elsewhere
-  ○ 潮汐        │ k ↑    select the previous session           │         codex
-    no recent st│ PgUp   scroll back                           │          tmux
+    no recent st│ T      read recent Codex messages            │          tmux
+  ○ a-name-that-│ /      filter the fleet                      │        claude
+    no recent st│ ^P     find a session or command             │     elsewhere
+  ○ 潮汐        │ j ↓    select the next session               │         codex
+    no recent st│ k ↑    select the previous session           │          tmux
+                │ PgUp   scroll back                           │
                 │ PgDn   scroll forward                        │
                 │ x      stop the selected session             │
                 │ d      dismiss a finished session            │
                 │ m      mouse on or off in Armada             │
-                │ q      quit, leaving agents running          │
-  + new session │ Q      stop every agent and quit             │
+  + new session │ q      quit, leaving agents running          │
  Esc close      ╰──────────────────────────────────────────────╯

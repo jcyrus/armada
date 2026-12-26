@@ -12,6 +12,7 @@ mod asking;
 mod clipboard;
 mod clock;
 mod config;
+mod conversation;
 mod fleet;
 mod hooks;
 mod input;
@@ -90,6 +91,7 @@ KEYS, unless config.toml says otherwise:
     w         watch every terminal at once
     f         changed files in the selected session's repository, with diffs
     t         timeline of what every agent did
+    T         read recent Codex messages (Ctrl-T inside Codex)
     i         details of the selected session
     /         filter the list; Ctrl-P finds any session or command
     m         turn the mouse off or on, to have the terminal's own selection

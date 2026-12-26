@@ -19,6 +19,30 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         Mode::Confirm(what) => confirm(frame, area, app, what),
         Mode::Palette(palette) => find(frame, area, app, palette),
         Mode::Help => help(frame, area, app),
+        Mode::Transcript(view) => {
+            use crate::conversation::Row;
+            let theme = app.theme();
+            let title = format!("CODEX MESSAGES · {}", view.label);
+            let inner = open(frame, app, area, &title);
+            let [body, footer] =
+                Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
+            let lines: Vec<_> = view
+                .visible()
+                .iter()
+                .map(|row| match row {
+                    Row::Speaker(name) => Line::styled(*name, theme.accent()),
+                    Row::Text(text) => Line::styled(text.as_str(), theme.text()),
+                })
+                .collect();
+            frame.render_widget(Paragraph::new(lines), body);
+            frame.render_widget(
+                Line::styled(
+                    "Esc close   ↑↓ scroll   PgUp PgDn page   Home End jump   Reopen to refresh",
+                    theme.faint(),
+                ),
+                footer,
+            );
+        }
         Mode::Details => details::draw_alone(frame, centred(area, 62, 32), app),
         _ => {}
     }
@@ -234,6 +258,8 @@ fn help(frame: &mut Frame, area: Rect, app: &App) {
         about("^\\", theme.accent(), "while typing: next that needs you"),
         about("click", theme.accent(), "select, or type into a terminal"),
         about("drag", theme.accent(), "copy text from a terminal"),
+        about("^T", theme.accent(), "inside Codex: open transcript"),
+        about("PgUp", theme.accent(), "in Codex transcript: page up"),
         Line::default(),
         about("●", theme.alert(), "asks for something, or finished"),
         about("◐", theme.text(), "working, as it reports"),

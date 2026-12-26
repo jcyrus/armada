@@ -534,6 +534,42 @@ fn asking(app: &mut App) {
 }
 
 #[test]
+fn transcript_is_read_only_and_closes_to_the_fleet() {
+    let mut app = App::alone(USUAL, Some(Server::users()));
+    app.fleet_mut()
+        .set_discovered(vec![session("codex", "harbour", Place::Elsewhere)]);
+    app.tick();
+    keys(&mut app, b"T");
+    assert!(text(&drawn(&app, USUAL)).contains("CODEX MESSAGES"));
+    keys(&mut app, b"\x1b[<64;30;10M\x1b[5~\r");
+    assert!(matches!(app.mode(), Mode::Transcript(_)));
+    assert_eq!(app.back(), 0);
+    keys(&mut app, b"T");
+    assert!(matches!(app.mode(), Mode::Fleet));
+}
+
+#[test]
+fn codex_without_tmux_history_points_to_the_transcript() {
+    let mut app = App::alone(USUAL, Some(Server::users()));
+    app.fleet_mut()
+        .set_discovered(vec![session("codex", "harbour", Place::Pane("%2".into()))]);
+    app.tick();
+    keys(&mut app, b"\x1b[5~");
+    assert!(app.back() > 0);
+    app.on_lens(LensEvent::Shown {
+        target: Target {
+            server: Server::users(),
+            pane: "%2".into(),
+            back: 0,
+        },
+        grid: SharedGrid::with_scrollback(Geometry::new(70, 20), 0),
+        oldest: true,
+    });
+    assert_eq!(app.back(), 0);
+    assert!(app.status().unwrap().contains("Ctrl-T"));
+}
+
+#[test]
 fn what_to_start_can_be_chosen_with_the_mouse() {
     for size in [WIDE, USUAL, SMALL] {
         let mut app = staged(size);
@@ -559,9 +595,9 @@ fn what_to_start_can_be_chosen_with_the_mouse() {
 
         asking(&mut app);
         click(&mut app, " codex ");
-        assert_eq!(command(&app).0, "codex");
+        assert_eq!(command(&app).0, "codex --no-alt-screen");
         click(&mut app, "] continue last");
-        assert_eq!(command(&app).0, "codex resume --last");
+        assert_eq!(command(&app).0, "codex resume --last --no-alt-screen");
         click(&mut app, " zsh ");
         assert_eq!(command(&app).0, "zsh");
         assert!(!text(&drawn(&app, size)).contains("] continue last"));

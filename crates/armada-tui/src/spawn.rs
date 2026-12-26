@@ -57,9 +57,18 @@ pub fn words(command: &str) -> Vec<String> {
 /// left off.
 const AGENTS: &[(&str, &str)] = &[
     ("claude", "claude --continue"),
-    ("codex", "codex resume --last"),
+    ("codex", "codex resume --last --no-alt-screen"),
     ("agy", "agy --continue"),
 ];
+
+// Codex can use the alternate screen without requesting wheel events,
+// leaving tmux no history. Keep the inline option visible in the editable command.
+fn fresh_command(agent: &str) -> &str {
+    match agent {
+        "codex" => "codex --no-alt-screen",
+        _ => agent,
+    }
+}
 
 pub fn known_agent(name: &str) -> Option<&'static str> {
     AGENTS.iter().map(|(n, _)| *n).find(|n| *n == name)
@@ -121,7 +130,10 @@ impl SpawnPrompt {
             filter: String::new(),
             matches: Vec::new(),
             selected: 0,
-            command: agents.first().cloned().unwrap_or_default(),
+            command: agents
+                .first()
+                .map(|a| fresh_command(a).to_owned())
+                .unwrap_or_default(),
             agents,
             field: Field::Directory,
             worktree: None,
@@ -307,7 +319,7 @@ impl SpawnPrompt {
     fn set_command(&mut self, agent: &str, resume: bool) {
         self.command = match AGENTS.iter().find(|(name, _)| *name == agent) {
             Some((_, resumed)) if resume => resumed.to_string(),
-            _ => agent.to_string(),
+            _ => fresh_command(agent).to_string(),
         };
     }
 
@@ -625,12 +637,23 @@ mod tests {
     }
 
     #[test]
+    fn codex_starts_inline_when_first_or_configured_as_default() {
+        let first = SpawnPrompt::new(vec![], vec!["codex".into()]);
+        let mut configured = prompt().starting_with(Some("codex"));
+        assert_eq!(first.command(), "codex --no-alt-screen");
+        assert_eq!(configured.command(), first.command());
+        configured.toggle_resume();
+        configured.toggle_resume();
+        assert_eq!(configured.command(), first.command());
+    }
+
+    #[test]
     fn arrows_choose_the_agent_and_ctrl_r_continues_its_last_session() {
         let mut p = prompt();
         p.on_key(&Key::Right);
-        assert_eq!(p.command(), "codex");
+        assert_eq!(p.command(), "codex --no-alt-screen");
         p.on_key(&Key::Ctrl('r'));
-        assert_eq!(p.command(), "codex resume --last");
+        assert_eq!(p.command(), "codex resume --last --no-alt-screen");
         assert_eq!((p.agent(), p.resumes()), (Some("codex"), true));
         p.on_key(&Key::Right);
         assert_eq!(p.command(), "agy --continue");
