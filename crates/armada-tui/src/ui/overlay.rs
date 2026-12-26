@@ -231,8 +231,8 @@ fn help(frame: &mut Frame, area: Rect, app: &App) {
     // There the shell always has the whole screen, and there is less room. The
     // list itself says how to clear what has ended.
     let needless = |c: &Command| {
-        use Command::{DismissEnded, Help, HideShell, ZoomShell};
-        matches!(c, HideShell | ZoomShell | DismissEnded | Help)
+        use Command::{DismissEnded, Help, HideShell, Transcript, ZoomShell};
+        matches!(c, HideShell | ZoomShell | DismissEnded | Help | Transcript)
     };
     let mut lines: Vec<Line> = app
         .keys()

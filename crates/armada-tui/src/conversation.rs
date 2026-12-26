@@ -9,6 +9,17 @@ pub enum Row {
     Text(String),
 }
 
+impl Row {
+    // Wrapping splits text bytes without changing their total. Give each
+    // speaker and empty line a position of its own, including separators.
+    fn span(&self) -> usize {
+        match self {
+            Self::Speaker(_) => 1,
+            Self::Text(text) => text.len().max(1),
+        }
+    }
+}
+
 pub struct Conversation {
     pub id: String,
     pub label: String,
@@ -17,6 +28,8 @@ pub struct Conversation {
     rows: Vec<Row>,
     height: usize,
     back: usize,
+    // Keep the original position through successive resizes until the user scrolls.
+    anchor: Option<usize>,
 }
 
 impl Conversation {
@@ -29,10 +42,13 @@ impl Conversation {
             rows: Vec::new(),
             height: 0,
             back: 0,
+            anchor: None,
         }
     }
 
     pub fn loaded(&mut self, result: std::io::Result<(Vec<Message>, bool)>) {
+        self.anchor = None;
+        self.back = 0;
         self.notice = match result {
             Ok((messages, limited)) => {
                 self.messages = messages;
@@ -49,6 +65,10 @@ impl Conversation {
     }
 
     pub fn resize(&mut self, (cols, rows): (u16, u16)) {
+        if self.back > 0 && self.anchor.is_none() {
+            let top = self.rows.len().saturating_sub(self.back + self.height);
+            self.anchor = Some(self.rows[..top].iter().map(Row::span).sum());
+        }
         // Full-screen overlay with a border, side padding and one help line.
         let width = usize::from(cols.saturating_sub(4).max(1));
         self.height = usize::from(rows.saturating_sub(3));
@@ -80,7 +100,18 @@ impl Conversation {
                 self.rows.push(Row::Text(line[start..].into()));
             }
         }
-        self.scroll(0);
+        if let Some(anchor) = self.anchor {
+            let mut offset = 0;
+            let top = self
+                .rows
+                .iter()
+                .take_while(|row| {
+                    offset += row.span();
+                    offset <= anchor
+                })
+                .count();
+            self.back = self.rows.len().saturating_sub(top + self.height);
+        }
     }
 
     pub fn visible(&self) -> &[Row] {
@@ -89,6 +120,10 @@ impl Conversation {
     }
 
     pub fn scroll(&mut self, by: isize) {
+        if by == 0 {
+            return;
+        }
+        self.anchor = None;
         self.back = self
             .back
             .saturating_add_signed(by)
@@ -112,6 +147,34 @@ impl Conversation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resizing_keeps_the_first_visible_text_or_follows_the_end() {
+        let mut view = Conversation::loading("id".into(), "demo".into());
+        view.loaded(Ok((
+            vec![
+                Message::User("你好abcdefghijklmno".into()),
+                Message::Codex("later messages wrap too".into()),
+            ],
+            false,
+        )));
+        view.resize((8, 6));
+        view.resize((11, 7));
+        assert_eq!(view.back, 0);
+        view.resize((8, 6));
+        view.navigate(&Key::Home);
+        view.scroll(-3);
+        assert!(matches!(view.visible().first(), Some(Row::Text(s)) if s == "efgh"));
+        view.resize((11, 7));
+        assert!(matches!(view.visible().first(), Some(Row::Text(s)) if s == "defghij"));
+        view.resize((100, 30));
+        view.navigate(&Key::Enter);
+        view.resize((8, 6));
+        assert!(matches!(view.visible().first(), Some(Row::Text(s)) if s == "efgh"));
+        view.navigate(&Key::End);
+        view.resize((9, 5));
+        assert_eq!(view.back, 0);
+    }
 
     #[test]
     fn opens_at_end_wraps_wide_text_and_stops_at_each_edge() {

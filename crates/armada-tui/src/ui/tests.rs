@@ -296,6 +296,15 @@ fn subagents_are_shown_with_their_session() {
 }
 
 #[test]
+fn narrow_help_keeps_both_quit_commands_visible() {
+    let mut app = staged(SMALL);
+    keys(&mut app, b"?");
+    let help = text(&drawn(&app, SMALL));
+    assert!(help.contains("q      quit, leaving agents running"));
+    assert!(help.contains("Q      stop every agent and quit"));
+}
+
+#[test]
 fn every_other_screen() {
     for (name, size, typed) in [
         ("wall", WIDE, &b"w"[..]),

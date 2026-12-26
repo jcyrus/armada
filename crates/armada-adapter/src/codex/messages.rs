@@ -76,6 +76,7 @@ fn completed(line: &[u8]) -> Option<Message> {
         .collect::<Vec<_>>()
         .join("\n");
     let text: String = text
+        .replace('\t', "    ")
         .chars()
         .filter(|c| !c.is_control() || *c == '\n')
         .collect();
@@ -91,17 +92,17 @@ mod tests {
         let record = |kind: &str| {
             serde_json::json!({
             "type":"event_msg","payload":{"type":"item_completed","item":{
-                "type":kind,"content":[{"type":"text","text":"hello\u{1b}"},{"type":"Image","text":"hidden"},{"type":"Text","text":"world"}]
+                "type":kind,"content":[{"type":"text","text":"hello\u{1b}"},{"type":"Image","text":"hidden"},{"type":"Text","text":"\t\tworld"}]
             }}
         }).to_string()
         };
         assert_eq!(
             completed(record("UserMessage").as_bytes()),
-            Some(Message::User("hello\nworld".into()))
+            Some(Message::User("hello\n        world".into()))
         );
         assert_eq!(
             completed(record("AgentMessage").as_bytes()),
-            Some(Message::Codex("hello\nworld".into()))
+            Some(Message::Codex("hello\n        world".into()))
         );
         assert_eq!(completed(record("Reasoning").as_bytes()), None);
         assert_eq!(completed(b"{"), None);
