@@ -21,11 +21,12 @@ use crate::clipboard;
 use crate::clock::Clock;
 use crate::config::Loaded;
 use crate::fleet::{Change, Fleet, Selection, Standing};
-use crate::hooks::{HookEvent, HookServer};
+use crate::hooks::{HookEvent, HookServer, Report};
 use crate::input::{
     self, ASK_BACKGROUND, Input, Key, KeyDecoder, Mouse, MouseAction, Stdin, read_stdin,
 };
 use crate::ledger::Ledger;
+use crate::limits::Limits;
 use crate::locate::Place;
 use crate::marked::{Marked, Source, Stage};
 use crate::notify::{self, News, Notifier};
@@ -77,7 +78,7 @@ enum Wake {
     Stdin(Stdin),
     /// Some vessel has new output. Sent once until it has been looked at.
     Output,
-    Hook(HookEvent),
+    Report(Report),
     Survey(Finding),
     Lens(LensEvent),
     Repo(RepoEvent),
@@ -197,6 +198,8 @@ pub struct App {
     output_pending: Arc<AtomicBool>,
     /// Called when any terminal has output, from a thread of its own.
     on_output: Arc<dyn Fn() + Send + Sync>,
+    /// How much of each subscription is used.
+    limits: Limits,
     /// The operator's own shell, once opened from here.
     shell: Option<Shell>,
     survey: Option<Survey>,
@@ -259,6 +262,7 @@ impl App {
         app.clock = Clock::new(SystemTime::now());
         app.rules = crate::risk::Rules::load();
         app.ledger = Ledger::open();
+        app.limits = Limits::open();
         app.clipboard = true;
 
         // Hooks are what turn guessed states into observed ones. If the
@@ -328,6 +332,7 @@ impl App {
             clipboard: false,
             hooks: None,
             ledger: None,
+            limits: Limits::default(),
             rules: crate::risk::Rules::defaults(),
             last_interaction: Instant::now(),
             #[cfg(test)]
@@ -408,6 +413,15 @@ impl App {
 
     pub fn beat(&self) -> usize {
         self.beat
+    }
+
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    #[cfg(test)]
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
     }
 
     pub fn timeline(&self) -> &Timeline {
@@ -889,7 +903,10 @@ impl App {
                 self.output_pending.store(false, Ordering::Release);
                 return Ok(false);
             }
-            Wake::Hook(event) => self.on_hook(&event),
+            Wake::Report(Report::Hook(event)) => self.on_hook(&event),
+            Wake::Report(Report::Limits { agent, limits }) => {
+                return Ok(self.limits.update(&agent, limits));
+            }
             Wake::Lens(event) => self.on_lens(event),
             Wake::Repo(RepoEvent::Changes(new)) if self.changes.as_ref() == Some(&new) => {
                 return Ok(false);
@@ -938,7 +955,11 @@ impl App {
             Wake::Survey(Finding::Activity {
                 session_id,
                 activity,
-            }) => self.fleet.set_activity(session_id, *activity),
+            }) => {
+                // Only Codex writes them down, and so are they its own.
+                self.limits.update("codex", activity.limits.clone());
+                self.fleet.set_activity(session_id, *activity);
+            }
             Wake::Survey(Finding::Subagents {
                 session_id,
                 subagents,
@@ -2109,7 +2130,7 @@ impl App {
 fn bind_hooks(waker: &Sender<Wake>) -> Option<HookServer> {
     let tx = waker.clone();
     let dir = crate::hooks::socket_dir().ok()?;
-    HookServer::bind(&dir, move |event| drop(tx.send(Wake::Hook(event)))).ok()
+    HookServer::bind(&dir, move |report| drop(tx.send(Wake::Report(report)))).ok()
 }
 
 /// Armada's own tmux server, unless tmux is missing or was declined.

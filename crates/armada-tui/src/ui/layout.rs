@@ -15,6 +15,9 @@ const ROOMY: u16 = 220;
 const TIMELINE_FROM: u16 = 36;
 
 const TIMELINE_ROWS: u16 = 7;
+/// What the use of subscriptions takes of the timeline, with pies and without.
+const PIES_COLS: u16 = 96;
+const USAGE_COLS: u16 = 44;
 /// From this many rows an agent's pane can spare some for the shell.
 const SHARED_FROM: u16 = 20;
 /// The fewest rows the shell is given, with its border.
@@ -33,6 +36,8 @@ pub struct Areas {
     pub shell: Option<Rect>,
     pub details: Option<Rect>,
     pub timeline: Option<Rect>,
+    /// How much of each subscription is used, beside the timeline.
+    pub usage: Option<Rect>,
 }
 
 /// With `shell`, the selected agent shares its place with the shell.
@@ -59,9 +64,20 @@ pub fn areas(area: Rect, shell: bool) -> Areas {
         shell: None,
         details: None,
         timeline: (timeline_rows > 0).then_some(timeline),
+        usage: None,
     };
     if area.width < TWO_PANES {
         return areas;
+    }
+    if timeline_rows > 0 {
+        let cols = match area.width {
+            THREE_PANES.. => PIES_COLS,
+            _ => USAGE_COLS,
+        };
+        let [left, right] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(cols)]).areas(timeline);
+        areas.timeline = Some(left);
+        areas.usage = Some(right);
     }
     let fleet_cols = match area.width {
         ROOMY.. => 48,
@@ -176,7 +192,11 @@ mod tests {
     fn panes_appear_as_there_is_room_for_them() {
         let wide = at(233, 48);
         assert!(wide.details.is_some() && wide.timeline.is_some());
+        assert_eq!(wide.usage.unwrap().width, PIES_COLS);
         let usual = at(114, 48);
+        assert_eq!(usual.usage.unwrap().width, USAGE_COLS);
+        assert!(at(89, 48).usage.is_none() && at(89, 48).timeline.is_some());
+        assert!(at(233, 35).usage.is_none());
         assert!(usual.details.is_none() && usual.terminal.is_some());
         let small = at(80, 24);
         assert!(small.terminal.is_none() && small.timeline.is_none());

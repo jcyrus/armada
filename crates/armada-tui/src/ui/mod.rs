@@ -9,10 +9,12 @@ mod files;
 mod fleet;
 pub mod layout;
 mod overlay;
+mod pie;
 mod terminal;
 mod text;
 pub mod theme;
 mod timeline;
+mod usage;
 pub mod wall;
 
 #[cfg(test)]
@@ -87,8 +89,16 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     if let Some(strip) = at.timeline {
         match app.mode() {
-            Mode::Timeline(_) => draw_hint(frame, strip, app),
-            _ => timeline::draw(frame, strip, app, None),
+            Mode::Timeline(_) => {
+                let whole = at.usage.map_or(strip, |usage| strip.union(usage));
+                draw_hint(frame, whole, app);
+            }
+            _ => {
+                timeline::draw(frame, strip, app, None);
+                if let Some(area) = at.usage {
+                    usage::draw(frame, area, app);
+                }
+            }
         }
     }
     draw_footer(frame, at.footer, app);
@@ -128,6 +138,7 @@ pub fn hit(app: &App, screen: Rect, place: Position) -> Option<Hit> {
     match app.mode() {
         Mode::Files(files) => files::hit(at.body, app, files, place),
         Mode::Timeline(selected) => timeline::hit(at.body, app, Some(*selected), place),
+        _ if at.usage.is_some_and(|u| u.contains(place)) => None,
         _ if on_strip => timeline::hit(at.timeline?, app, None, place),
         _ if app.in_wall() => wall::hit(at.body, app, place).map(Hit::Session),
         _ if at.shell.is_some_and(|s| s.contains(place)) => Some(Hit::Shell),

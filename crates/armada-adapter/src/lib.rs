@@ -13,6 +13,7 @@ pub mod activity;
 pub mod antigravity;
 pub mod claude_code;
 pub mod codex;
+pub mod limits;
 pub mod system;
 pub mod time;
 pub mod transcript;

@@ -5,7 +5,7 @@ One terminal for every AI coding agent running on your machine.
 Armada shows each agent session, what it is doing, and which ones are waiting on you. It can
 start sessions of its own, and it finds the ones you started elsewhere.
 
-![The cockpit: the fleet grouped by who needs you, the selected agent's terminal, its details and changed files, and a timeline](docs/cockpit.svg)
+![The cockpit: the fleet grouped by who needs you, the selected agent's terminal, its details and changed files, a timeline, and how much of each subscription is used](docs/cockpit.svg)
 
 It works with **Claude Code**, **Codex** and **Antigravity** (`agy`), on **macOS and Linux**. Windows is
 not supported.
@@ -71,7 +71,9 @@ show agents you started elsewhere, and those it starts stop when it quits.
   timeline of what every agent did.
 - **Subagents:** which ones a Claude Code or Codex session has running, what each was asked to do and
   what it is doing now.
-- **A shell of your own** below the fleet, for a quick command.
+- **Usage:** how much of your Claude, Codex and Antigravity subscriptions is spent, and when each limit
+  starts afresh.
+- **A shell of your own** below the selected agent, for a quick command.
 - **Risk log:** commands such as a force-push or `rm -rf` are highlighted and recorded.
 
 ![Every agent's terminal at once](docs/wall.svg)
@@ -123,9 +125,9 @@ settings or a sandbox. A crashed or frozen cockpit does not hold up an agent.
 
 | Agent | Found automatically | Working or idle | Tells you when it is asking permission | Activity and tokens |
 |---|---|---|---|---|
-| Claude Code | yes | yes | with hooks | yes |
+| Claude Code | yes | yes | with hooks | yes, with usage limits once hooks are installed |
 | Codex | yes | yes | with hooks | yes, with usage limits |
-| Antigravity (`agy`) | yes | yes | guessed from its screen | yes |
+| Antigravity (`agy`) | yes | yes | guessed from its screen | yes, with usage limits once hooks are installed |
 | Anything else you start from Armada | – | guessed from its output | no | no |
 
 States Armada has guessed are drawn dimmer than those it was told. The

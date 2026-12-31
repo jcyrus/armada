@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::{Helper, Thread};
 use crate::Subagent;
 use crate::activity::{Limit, Phase, ToolKind, TranscriptEvent, Usage};
+use crate::limits::{from_unix, percent, window_name};
 use crate::time::{civil, parse_utc};
 use crate::transcript::{Format, TranscriptReader};
 
@@ -204,8 +205,11 @@ fn read_token_count(payload: &Value, out: &mut Vec<TranscriptEvent>) {
         .filter_map(|k| {
             let limit = payload.get("rate_limits")?.get(k)?;
             Some(Limit {
-                window: Duration::from_secs(limit.get("window_minutes")?.as_u64()? * 60),
-                used_percent: limit.get("used_percent")?.as_f64()?.round() as u8,
+                name: window_name(Duration::from_secs(
+                    limit.get("window_minutes")?.as_u64()? * 60,
+                )),
+                used_percent: percent(limit.get("used_percent")?.as_f64()?),
+                resets_at: limit.get("resets_at").and_then(from_unix),
             })
         })
         .collect();
