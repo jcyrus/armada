@@ -18,6 +18,7 @@ mod hooks;
 mod input;
 mod install;
 mod ledger;
+mod limits;
 mod locate;
 mod marked;
 mod notify;
@@ -52,7 +53,8 @@ USAGE:
 COMMANDS:
     hooks install [claude|codex|agy]
                     have agents report to the cockpit whatever they are doing,
-                    in every terminal (merges into their own hook settings,
+                    in every terminal, and how much of their subscription is
+                    used (merges into their own hook and status line settings,
                     reversible); all that are found here, unless you name one
     hooks remove [claude|codex|agy]
                     take Armada's hooks back out
@@ -83,9 +85,9 @@ KEYS, unless config.toml says otherwise:
               Ctrl-\\ goes on to the next session waiting on you
     z         the same, with the whole screen
     PgUp/PgDn scroll back (with Shift while typing into a session)
-    s         type into a shell of your own, in the timeline's place; it keeps
-              running when Armada quits
-    S         put the shell away, for the timeline
+    s         type into a shell of your own, below the selected session; it
+              keeps running when Armada quits
+    S         put the shell away
     Z         the shell on the whole screen
     g         jump to the next session waiting on you
     w         watch every terminal at once
@@ -368,6 +370,9 @@ fn run_hooks(action: Option<&str>, agent: Option<&str>) -> ExitCode {
             Ok(message) => {
                 println!("{:<8}{message}", target.name());
                 println!("        {}", target.settings().display());
+                if let Some(path) = target.line_settings().filter(|p| *p != target.settings()) {
+                    println!("        {}", path.display());
+                }
             }
             Err(e) => {
                 eprintln!("{:<8}{e}", target.name());

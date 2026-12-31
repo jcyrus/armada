@@ -22,6 +22,7 @@ use crate::app::{App, Confirm, Mode, Parting};
 use crate::fleet::{Discovered, Selection};
 use crate::hooks::HookEvent;
 use crate::input::KeyDecoder;
+use crate::limits::Limits;
 use crate::locate::Place;
 use crate::repo::{Changes, FileChange, RepoEvent};
 use crate::shell::Shell;
@@ -85,6 +86,14 @@ fn activity(phase: Phase) -> Activity {
     activity
 }
 
+fn limit(name: &str, used_percent: u8, hours_left: u64) -> Limit {
+    Limit {
+        name: name.into(),
+        used_percent,
+        resets_at: Some(noon() + Duration::from_secs(hours_left * 3600)),
+    }
+}
+
 /// A cockpit with something of everything in it.
 fn staged(size: (u16, u16)) -> App {
     let mut app = App::alone(size, Some(Server::users()));
@@ -105,13 +114,19 @@ fn staged(size: (u16, u16)) -> App {
     app.fleet_mut()
         .set_activity("reef".into(), activity(Phase::Working));
     let mut limited = activity(Phase::Working);
-    let hour = Duration::from_secs(3600);
-    limited.limits = [(hour * 5, 16), (hour * 168, 91)]
-        .map(|(window, used_percent)| Limit {
-            window,
-            used_percent,
-        })
-        .to_vec();
+    limited.limits = vec![limit("5h", 16, 2), limit("7d", 91, 50)];
+    let mut limits = Limits::staged(&[
+        ("claude", "no limits yet"),
+        ("codex", "no limits yet"),
+        ("agy", "no limits yet"),
+    ]);
+    limits.update("claude", vec![limit("5h", 34, 4), limit("7d", 2, 158)]);
+    limits.update("codex", limited.limits.clone());
+    limits.update(
+        "agy",
+        vec![limit("gemini 5h", 0, 5), limit("gemini 7d", 25, 97)],
+    );
+    app.set_limits(limits);
     app.fleet_mut().set_activity("harbour".into(), limited);
     app.fleet_mut().apply_hook(&HookEvent::Permission {
         session_id: "reef".into(),
@@ -366,11 +381,12 @@ fn with_shell(mut app: App) -> App {
 }
 
 #[test]
-fn the_shell_takes_the_timelines_place_and_gives_it_back() {
+fn the_shell_shares_the_agents_place_and_gives_it_back() {
     let mut app = with_shell(staged(USUAL));
     keys(&mut app, b"s");
     assert!(matches!(app.mode(), Mode::Shell) && !app.zoomed());
     matches("shell", &app, USUAL);
+    assert!(text(&drawn(&app, USUAL)).contains("TIMELINE"));
     // What is typed is the shell's, whatever it means to the cockpit.
     keys(&mut app, b"q");
     assert!(matches!(app.mode(), Mode::Shell));
@@ -380,21 +396,32 @@ fn the_shell_takes_the_timelines_place_and_gives_it_back() {
     assert!(matches!(app.mode(), Mode::Fleet) && shown.contains("git status"));
     keys(&mut app, b"S");
     let shown = text(&drawn(&app, USUAL));
-    assert!(shown.contains("TIMELINE") && !shown.contains("SHELL"));
+    assert!(!shown.contains("SHELL"));
 
-    // The whole screen, from which the way back leads to the timeline.
+    // The whole screen, from which the way back leads to the agent.
     keys(&mut app, b"Z");
     assert!(app.zoomed());
     matches("shell-zoomed", &app, USUAL);
     keys(&mut app, b"\x1d");
-    assert!(!app.zoomed() && text(&drawn(&app, USUAL)).contains("TIMELINE"));
+    assert!(!app.zoomed() && !text(&drawn(&app, USUAL)).contains("SHELL"));
 
     // From the shell, on to whoever needs you.
     keys(&mut app, b"js\x1c");
     assert_eq!(app.fleet().selected_row().unwrap().label, "reef");
     assert!(matches!(app.mode(), Mode::Focus(_)));
 
-    // Where there is no strip, there is only the whole screen.
+    // Among all the terminals there is no place for it.
+    let mut app = with_shell(staged(USUAL));
+    keys(&mut app, b"w");
+    assert!(!text(&drawn(&app, USUAL)).contains("SHELL"));
+    keys(&mut app, b"s");
+    assert!(app.zoomed());
+
+    let mut app = with_shell(staged(WIDE));
+    keys(&mut app, b"s");
+    matches("shell-wide", &app, WIDE);
+
+    // Where there is no pane to share, there is only the whole screen.
     let mut app = with_shell(staged(SMALL));
     keys(&mut app, b"s");
     assert!(app.zoomed());
@@ -402,18 +429,35 @@ fn the_shell_takes_the_timelines_place_and_gives_it_back() {
 }
 
 #[test]
+fn an_agent_that_tells_no_limits_says_why() {
+    for (name, size) in [("usage-unknown-wide", WIDE), ("usage-unknown", USUAL)] {
+        let mut app = staged(size);
+        let mut limits = Limits::staged(&[
+            ("claude", "armada hooks install"),
+            ("codex", "no limits yet"),
+            ("agy", "status line is off"),
+        ]);
+        limits.update("codex", vec![limit("5h", 100, 1)]);
+        app.set_limits(limits);
+        matches(name, &app, size);
+        app.set_limits(Limits::staged(&[]));
+        assert!(text(&drawn(&app, size)).contains("No subscription found."));
+    }
+}
+
+#[test]
 fn the_mouse_works_in_the_shell_too() {
     let mut app = with_shell(staged(USUAL));
-    // "status" is on the first row of the strip, which starts on row 41.
-    keys(&mut app, b"\x1b[<0;15;42M\x1b[<32;20;42M\x1b[<0;20;42m");
+    // "status" is on the first row of its pane, which starts on row 28.
+    keys(&mut app, b"\x1b[<0;49;29M\x1b[<32;54;29M\x1b[<0;54;29m");
     assert_eq!(app.marked().unwrap().text(), "status");
     assert!(matches!(app.mode(), Mode::Fleet), "that was no click");
-    keys(&mut app, b"\x1b[<0;16;42M\x1b[<0;16;42m");
+    keys(&mut app, b"\x1b[<0;50;29M\x1b[<0;50;29m");
     assert!(matches!(app.mode(), Mode::Shell));
     // A click on the agent moves the keyboard there, and back again.
     keys(&mut app, b"\x1b[<0;60;20M\x1b[<0;60;20m");
     assert!(matches!(app.mode(), Mode::Focus(_)));
-    keys(&mut app, b"\x1b[<0;16;43M\x1b[<0;16;43m");
+    keys(&mut app, b"\x1b[<0;50;30M\x1b[<0;50;30m");
     assert!(matches!(app.mode(), Mode::Shell));
 }
 
@@ -474,7 +518,7 @@ fn without_colour_the_same_is_said_by_weight() {
     let plain = drawn(&app, WIDE);
     assert_eq!(text(&plain), coloured);
 
-    let terminal = super::layout::areas(plain.area).terminal.unwrap();
+    let terminal = super::layout::areas(plain.area, false).terminal.unwrap();
     for y in 0..WIDE.1 {
         for x in 0..WIDE.0 {
             let cell = &plain[(x, y)];
@@ -800,6 +844,14 @@ fn showcase(size: (u16, u16)) -> App {
         status,
         lines: Some(lines),
     };
+    let mut limits = Limits::staged(&[("claude", ""), ("codex", ""), ("agy", "")]);
+    limits.update("claude", vec![limit("5h", 62, 2), limit("7d", 38, 96)]);
+    limits.update("codex", vec![limit("5h", 17, 4), limit("7d", 91, 50)]);
+    limits.update(
+        "agy",
+        vec![limit("gemini 5h", 8, 3), limit("gemini 7d", 25, 97)],
+    );
+    app.set_limits(limits);
     app.on_repo(RepoEvent::Changes(Changes {
         cwd: "/work/tide-tables".into(),
         root: Some("/work/tide-tables".into()),

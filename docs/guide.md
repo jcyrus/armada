@@ -27,6 +27,10 @@ The details behind the [README](../README.md). Inside Armada, `?` lists every ke
 - **Changed files:** what is modified in its repository; `f` shows the diffs. Files the agent edited
   itself are marked `◆`. Git is read without taking its lock.
 - **Timeline:** what every agent did. `t` shows all of it.
+- **Usage:** how much of each subscription is used, for the account rather than one session. A pie
+  shows the limit nearest to being used up, and beside it are the first two with the time until they
+  start afresh. In a narrower window there are only the numbers. Claude Code and Antigravity tell of
+  this through [their status line](#hooks).
 
 ## Starting a session
 
@@ -52,10 +56,13 @@ git branch -d claude-1          # refuses if it has not been merged; -D insists
 
 ## Your shell
 
-Press `s` for a shell in the timeline's place. It starts in the selected session's directory and there is
-one for the whole cockpit. `Ctrl-]` steps back out, `S` brings the timeline back while the shell goes on
-running, and `exit` ends it. It has six rows, so that opening it never disturbs an agent's screen; `Z`
-gives it the whole one. Below 90 columns or 36 rows it always has that.
+Press `s` for a shell below the selected agent. It starts in the selected session's directory and there
+is one for the whole cockpit. `Ctrl-]` steps back out, `S` puts it away while it goes on running, and
+`exit` ends it. `Z` gives it the whole screen, which it always has below 90 columns, in a low window, or
+when opened from the wall.
+
+It takes the lower third of the agent's place. Agents started from Armada are resized to what is left.
+Those in your own tmux never are, so the bottom of their screen is cut off until you put the shell away.
 
 It runs on Armada's own tmux server and outlives the cockpit as agents do, but `tmux` typed in it means
 your server, not Armada's. `Q` stops it along with the agents, after asking.
@@ -89,7 +96,8 @@ Press `m` to hand the mouse back to your terminal and use its own selection inst
 ## Layout and colours
 
 The layout follows the size of the window: below 90 columns one pane at a time, from 90 the fleet
-beside a terminal, from 180 the details as well, and from 36 rows the timeline underneath. Colours
+beside a terminal, from 180 the details as well, and from 36 rows the timeline underneath, with the usage of
+your subscriptions beside it from 90 columns. Colours
 fall back to 256 where there is no truecolor, and `NO_COLOR` is respected.
 
 Armada sits on your terminal's own background and fits its colours to it. Where that is light, or the
@@ -147,6 +155,16 @@ armada hooks remove           # undo
 This edits `~/.claude/settings.json`, `~/.codex/hooks.json` and `~/.gemini/config/hooks.json`, so it
 is a command you run rather than something the cockpit does by itself. It merges with hooks you
 already have and backs each file up first. The hooks do nothing when no cockpit is running.
+
+Claude Code and Antigravity tell how much of your subscription is used only to the command that draws
+their status line. So for these, installing also changes `statusLine`, in `~/.claude/settings.json` and
+`~/.gemini/antigravity-cli/settings.json`: Armada's command passes the limits on to the cockpit, and
+nothing else, and then runs yours, whose output is shown as before. Where you have none, Antigravity
+keeps its built-in line. One that you have turned off is left alone, and its limits stay unknown.
+`armada hooks remove` puts back what was there. Codex needs none of this.
+
+The limits last heard are kept in `~/.armada/limits.json`, for the next time you open Armada. They are
+as recent as the agent's last reply, so use on another machine shows once you use the agent here.
 
 Codex skips new hooks until you trust them: run `/hooks` in Codex and approve the `armada-hook`
 entries.

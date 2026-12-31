@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 /// One thing worth knowing that happened in a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,8 +41,11 @@ pub enum Phase {
 /// Usage of the account an agent runs on, over a rolling window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Limit {
-    pub window: Duration,
+    /// The length of the window, after what it is for if there are several.
+    pub name: String,
     pub used_percent: u8,
+    /// When the window ends and use starts from nothing.
+    pub resets_at: Option<SystemTime>,
 }
 
 /// What kind of thing a tool call was.
@@ -292,6 +295,8 @@ impl Activity {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use serde_json::json;
 

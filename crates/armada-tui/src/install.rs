@@ -91,6 +91,25 @@ impl Target {
         }
     }
 
+    /// The settings with its status line, if that tells of limits.
+    pub fn line_settings(self) -> Option<PathBuf> {
+        match self {
+            Self::Claude => Some(self.settings()),
+            // In its rollouts, which are read anyway.
+            Self::Codex => None,
+            Self::Agy => Some(antigravity::agy_root().join("settings.json")),
+        }
+    }
+
+    /// Whether it tells how much of its subscription is used.
+    pub fn reports_limits(self) -> Reports {
+        match self.line_settings().map(|path| read(&path)) {
+            None => Reports::Yes,
+            Some(Ok(root)) => line_reports(&root),
+            Some(Err(_)) => Reports::NotInstalled,
+        }
+    }
+
     fn events(self) -> &'static [Event] {
         match self {
             Self::Claude => CLAUDE,
@@ -100,7 +119,7 @@ impl Target {
     }
 
     fn command(self, binary: &Path, socket: &Path) -> String {
-        let command = format!("{} {}", quote(binary), quote(socket));
+        let command = shim(binary, socket);
         match self {
             // It wants a reply, if only an empty one.
             Self::Agy => command + " agy",
@@ -147,6 +166,96 @@ impl Target {
         }
         Ok(())
     }
+}
+
+/// The settings of a status line that Armada changes. It keeps what they were
+/// in its own command, so that nothing else has to be found to undo it.
+const LINE_KEYS: [&str; 3] = ["type", "command", "stack_with_default"];
+
+/// Whether an agent tells Armada how much of its subscription is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reports {
+    Yes,
+    NotInstalled,
+    /// Its user turned the status line off, which is what would tell.
+    TurnedOff,
+}
+
+/// How the status line in these settings stands.
+fn line_reports(root: &Value) -> Reports {
+    let line = root.get("statusLine");
+    if line.and_then(|l| l.get("enabled")) == Some(&Value::Bool(false)) {
+        Reports::TurnedOff
+    } else if line.is_some_and(is_ours) {
+        Reports::Yes
+    } else {
+        Reports::NotInstalled
+    }
+}
+
+/// The shim and where it reports, which is how every command of ours begins.
+fn shim(binary: &Path, socket: &Path) -> String {
+    format!("{} {}", quote(binary), quote(socket))
+}
+
+/// Put Armada in front of the command that draws the status line, if any.
+fn wrap_line(root: &mut Value, target: Target, command: &str) -> Result<(), String> {
+    if line_reports(root) == Reports::TurnedOff {
+        return Ok(());
+    }
+    // Never around itself.
+    unwrap_line(root)?;
+    let root = object(root, "the file")?;
+    let mut before = Value::Null;
+    if let Some(line) = root.get_mut("statusLine") {
+        let line = object(line, "statusLine")?;
+        let kept = LINE_KEYS.into_iter();
+        before = kept
+            .filter_map(|k| Some((k.to_string(), line.get(k)?.clone())))
+            .collect::<Map<_, _>>()
+            .into();
+    }
+    let drawn = before.get("command").and_then(Value::as_str);
+    let has_own = drawn.is_some_and(|c| !c.trim().is_empty());
+    let line = root.entry("statusLine").or_insert_with(|| json!({}));
+    line["type"] = "command".into();
+    line["command"] = format!(
+        "{command} statusline {} {}",
+        target.name(),
+        quote_text(&before.to_string())
+    )
+    .into();
+    if target == Target::Agy && !has_own {
+        // Its built-in line would otherwise make way for nothing.
+        line["stack_with_default"] = true.into();
+    }
+    Ok(())
+}
+
+/// Put the status line back to what it was. Returns whether it was Armada's.
+fn unwrap_line(root: &mut Value) -> Result<bool, String> {
+    let Some(line) = root.get_mut("statusLine").filter(|l| is_ours(l)) else {
+        return Ok(false);
+    };
+    let command = line["command"].as_str().unwrap_or_default();
+    let before = crate::spawn::words(command).pop();
+    let before = before.and_then(|b| serde_json::from_str::<Value>(&b).ok());
+    match before {
+        Some(Value::Null) => {
+            object(root, "the file")?.shift_remove("statusLine");
+        }
+        Some(Value::Object(mut before)) => {
+            let line = object(line, "statusLine")?;
+            for key in LINE_KEYS {
+                match before.remove(key) {
+                    Some(value) => line.insert(key.into(), value),
+                    None => line.shift_remove(key),
+                };
+            }
+        }
+        _ => return Err("statusLine was changed since Armada was put in it".into()),
+    }
+    Ok(true)
 }
 
 /// Take Armada out of what a file says. Returns how many entries there were.
@@ -215,20 +324,18 @@ fn object<'a>(value: &'a mut Value, what: &str) -> Result<&'a mut Map<String, Va
 /// start: this changes the agent in every terminal on the machine, which is
 /// for its user to decide, and undo.
 pub fn install(target: Target) -> std::io::Result<String> {
-    let command = target.command(
-        &hook_binary_path()?,
-        &hooks::well_known_socket(&hooks::socket_dir()?),
-    );
-    let path = target.settings();
-    let before = read(&path)?;
-    let mut root = before.clone();
-    target.merge(&mut root, &command).map_err(|why| {
-        std::io::Error::other(format!("{}: {why}; refusing to change it", path.display()))
-    })?;
-    if root == before {
+    let binary = hook_binary_path()?;
+    let socket = hooks::well_known_socket(&hooks::socket_dir()?);
+    let command = target.command(&binary, &socket);
+    let mut changed = edit(&target.settings(), |root| target.merge(root, &command))?;
+    if let Some(path) = target.line_settings() {
+        changed |= edit(&path, |root| {
+            wrap_line(root, target, &shim(&binary, &socket))
+        })?;
+    }
+    if !changed {
         return Ok("already installed".into());
     }
-    write(&path, &root)?;
     Ok(match target {
         Target::Codex => "installed, but Codex skips new hooks until you trust them: run \
                           /hooks in Codex and approve the armada-hook entries"
@@ -239,15 +346,38 @@ pub fn install(target: Target) -> std::io::Result<String> {
 
 /// Take Armada's hooks back out, leaving everything else as it was.
 pub fn remove(target: Target) -> std::io::Result<String> {
-    let path = target.settings();
-    let mut root = read(&path)?;
-    match unmerge(&mut root) {
-        0 => Ok("not installed".into()),
-        n => {
-            write(&path, &root)?;
-            Ok(format!("removed {n} entries"))
-        }
+    let mut removed = 0;
+    edit(&target.settings(), |root| {
+        removed += unmerge(root);
+        Ok(())
+    })?;
+    if let Some(path) = target.line_settings() {
+        edit(&path, |root| {
+            removed += usize::from(unwrap_line(root)?);
+            Ok(())
+        })?;
     }
+    Ok(match removed {
+        0 => "not installed".into(),
+        n => format!("removed {n} entries"),
+    })
+}
+
+/// Change a settings file. Returns whether that made a difference.
+fn edit(
+    path: &Path,
+    change: impl FnOnce(&mut Value) -> Result<(), String>,
+) -> std::io::Result<bool> {
+    let before = read(path)?;
+    let mut root = before.clone();
+    change(&mut root).map_err(|why| {
+        std::io::Error::other(format!("{}: {why}; refusing to change it", path.display()))
+    })?;
+    let changed = root != before;
+    if changed {
+        write(path, &root)?;
+    }
+    Ok(changed)
 }
 
 pub fn status(target: Target) -> std::io::Result<String> {
@@ -255,10 +385,18 @@ pub fn status(target: Target) -> std::io::Result<String> {
     let events = installed(&root);
     Ok(match events[..] {
         [] => "not installed".into(),
-        _ if events.len() < target.events().len() => {
+        _ if events.len() < target.events().len()
+            || target.reports_limits() == Reports::NotInstalled =>
+        {
             "installed by an older version; run `armada hooks install` to update".into()
         }
-        _ => format!("installed for {}", events.join(", ")),
+        _ => {
+            let limits = match target.reports_limits() {
+                Reports::TurnedOff => "; its status line is off, so usage limits are not known",
+                _ => " and usage limits",
+            };
+            format!("installed for {}{limits}", events.join(", "))
+        }
     })
 }
 
@@ -345,7 +483,11 @@ fn lasting(exe: &Path) -> Option<PathBuf> {
 
 /// Single-quote a path for the shell that agents run hook commands through.
 fn quote(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
+    quote_text(&path.to_string_lossy())
+}
+
+fn quote_text(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]
@@ -353,6 +495,16 @@ mod tests {
     use super::*;
 
     const COMMAND: &str = "'/x/armada-hook' '/tmp/s.sock'";
+
+    #[test]
+    fn what_only_a_hook_is_told_stays_out_of_the_status_line() {
+        let (binary, socket) = (Path::new("/x/armada-hook"), Path::new("/tmp/s.sock"));
+        assert_eq!(shim(binary, socket), COMMAND);
+        assert_eq!(
+            Target::Agy.command(binary, socket),
+            format!("{COMMAND} agy")
+        );
+    }
 
     fn theirs() -> Value {
         json!({"matcher":"Bash","hooks":[{"type":"command","command":"/usr/local/bin/graphify hook-guard"}]})
@@ -394,6 +546,57 @@ mod tests {
             assert_eq!(unmerge(&mut root), target.events().len());
             assert_eq!(root.to_string(), before.to_string(), "{target:?}");
         }
+    }
+
+    #[test]
+    fn a_status_line_is_wrapped_and_put_back() {
+        for target in [Target::Claude, Target::Agy] {
+            for text in [
+                r#"{"model":"opus"}"#,
+                r#"{"statusLine":{"type":"","command":"","enabled":true},"a":1}"#,
+                r#"{"statusLine":{"type":"command","command":"~/it's \\ \"here\".sh","padding":2},"a":1}"#,
+                r#"{"statusLine":{"command":"x","stack_with_default":false}}"#,
+            ] {
+                let before: Value = serde_json::from_str(text).unwrap();
+                let mut root = before.clone();
+                wrap_line(&mut root, target, COMMAND).unwrap();
+                assert_eq!(line_reports(&root), Reports::Yes);
+                assert_eq!(
+                    root["statusLine"]["padding"],
+                    before["statusLine"]["padding"]
+                );
+                // What the shim is given is what was there.
+                let command = root["statusLine"]["command"].as_str().unwrap();
+                let words = crate::spawn::words(command);
+                assert_eq!(words[2..4], ["statusline", target.name()]);
+                let given: Value = serde_json::from_str(&words[4]).unwrap();
+                assert_eq!(given["command"], before["statusLine"]["command"]);
+                // agy goes on drawing its own line, unless there was another.
+                let own = given["command"].as_str().is_some_and(|c| !c.is_empty());
+                let stacked = root["statusLine"]["stack_with_default"] == true;
+                assert_eq!(stacked, target == Target::Agy && !own, "{text}");
+
+                let once = root.clone();
+                wrap_line(&mut root, target, COMMAND).unwrap();
+                assert_eq!(root, once, "installing twice must change nothing");
+                assert_eq!(unwrap_line(&mut root), Ok(true));
+                assert_eq!(root.to_string(), before.to_string());
+                assert_eq!(unwrap_line(&mut root), Ok(false));
+            }
+        }
+    }
+
+    #[test]
+    fn a_status_line_that_is_off_or_was_edited_is_left_alone() {
+        let mut off = json!({"statusLine": {"command": "x", "enabled": false}});
+        let before = off.clone();
+        wrap_line(&mut off, Target::Agy, COMMAND).unwrap();
+        assert_eq!((line_reports(&off), &off), (Reports::TurnedOff, &before));
+
+        let edited = "'/x/armada-hook' '/tmp/s.sock' statusline claude 'null' | cut -c1-9";
+        let mut root = json!({"statusLine": {"command": edited}});
+        assert!(wrap_line(&mut root, Target::Claude, COMMAND).is_err());
+        assert!(wrap_line(&mut json!({"statusLine": 3}), Target::Claude, COMMAND).is_err());
     }
 
     #[test]

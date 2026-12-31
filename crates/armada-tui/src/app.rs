@@ -21,11 +21,12 @@ use crate::clipboard;
 use crate::clock::Clock;
 use crate::config::Loaded;
 use crate::fleet::{Change, Fleet, Selection, Standing};
-use crate::hooks::{HookEvent, HookServer};
+use crate::hooks::{HookEvent, HookServer, Report};
 use crate::input::{
     self, ASK_BACKGROUND, Input, Key, KeyDecoder, Mouse, MouseAction, Stdin, read_stdin,
 };
 use crate::ledger::Ledger;
+use crate::limits::Limits;
 use crate::locate::Place;
 use crate::marked::{Marked, Source, Stage};
 use crate::notify::{self, News, Notifier};
@@ -77,7 +78,7 @@ enum Wake {
     Stdin(Stdin),
     /// Some vessel has new output. Sent once until it has been looked at.
     Output,
-    Hook(HookEvent),
+    Report(Report),
     Survey(Finding),
     Lens(LensEvent),
     Repo(RepoEvent),
@@ -197,6 +198,8 @@ pub struct App {
     output_pending: Arc<AtomicBool>,
     /// Called when any terminal has output, from a thread of its own.
     on_output: Arc<dyn Fn() + Send + Sync>,
+    /// How much of each subscription is used.
+    limits: Limits,
     /// The operator's own shell, once opened from here.
     shell: Option<Shell>,
     survey: Option<Survey>,
@@ -259,6 +262,7 @@ impl App {
         app.clock = Clock::new(SystemTime::now());
         app.rules = crate::risk::Rules::load();
         app.ledger = Ledger::open();
+        app.limits = Limits::open();
         app.clipboard = true;
 
         // Hooks are what turn guessed states into observed ones. If the
@@ -284,7 +288,7 @@ impl App {
     /// A cockpit that looks at nothing outside itself.
     pub fn alone(terminal_size: (u16, u16), server: Option<Server>) -> Self {
         let (waker, wakes) = mpsc::channel();
-        let mut fleet = Fleet::new(preview_geometry(terminal_size), server);
+        let mut fleet = Fleet::new(preview_geometry(terminal_size, false), server);
         let output_pending = Arc::new(AtomicBool::new(false));
         let (pending, tx) = (Arc::clone(&output_pending), waker.clone());
         let on_output: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -328,6 +332,7 @@ impl App {
             clipboard: false,
             hooks: None,
             ledger: None,
+            limits: Limits::default(),
             rules: crate::risk::Rules::defaults(),
             last_interaction: Instant::now(),
             #[cfg(test)]
@@ -410,6 +415,15 @@ impl App {
         self.beat
     }
 
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    #[cfg(test)]
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
+    }
+
     pub fn timeline(&self) -> &Timeline {
         &self.timeline
     }
@@ -453,9 +467,11 @@ impl App {
         Some((past.unwrap_or_else(|| shell.grid.clone()), shell.back))
     }
 
-    /// Whether the shell has the timeline's place.
-    pub fn shell_in_strip(&self) -> bool {
-        self.shell.as_ref().is_some_and(|s| s.visible) && layout::shell_strip(self.area()).is_some()
+    /// Whether the shell shares the selected session's place.
+    pub fn shell_beside(&self) -> bool {
+        !self.wall
+            && self.shell.as_ref().is_some_and(|s| s.visible)
+            && layout::shell_pane(self.area()).is_some()
     }
 
     /// Whether the keyboard is in a terminal.
@@ -503,7 +519,7 @@ impl App {
     /// Every pane with a place on screen now.
     fn lens_targets(&self) -> Vec<Target> {
         let shown: Vec<Selection> = if self.wall && !self.zoomed {
-            let body = layout::areas(self.area()).body;
+            let body = layout::areas(self.area(), false).body;
             let tiles = ui::wall::shown(self, body);
             tiles.into_iter().map(|(key, _)| key).collect()
         } else {
@@ -679,7 +695,7 @@ impl App {
     /// Notice what the shell has written, and that it has ended. Returns whether
     /// that shows.
     fn check_shell(&mut self) -> bool {
-        let shown = self.shell_in_strip() || matches!(self.mode, Mode::Shell);
+        let shown = self.shell_beside() || matches!(self.mode, Mode::Shell);
         let Some(shell) = &mut self.shell else {
             return false;
         };
@@ -690,6 +706,7 @@ impl App {
             self.step_out();
         }
         self.shell = None;
+        self.fit_all();
         self.status = Some("the shell has ended".into());
         true
     }
@@ -772,7 +789,8 @@ impl App {
     /// Have Git asked about the selected project while anything shows it.
     fn follow_repo(&mut self) {
         let open = matches!(self.mode, Mode::Files(_) | Mode::Details);
-        let on_screen = layout::areas(self.area()).details.is_some() && !self.wall && !self.zoomed;
+        let on_screen =
+            layout::areas(self.area(), false).details.is_some() && !self.wall && !self.zoomed;
         let row = self.fleet.selected_row().filter(|_| open || on_screen);
         let watch = row.and_then(|r| {
             let edited = r.activity.and_then(|a| a.last_edited.as_deref());
@@ -885,7 +903,10 @@ impl App {
                 self.output_pending.store(false, Ordering::Release);
                 return Ok(false);
             }
-            Wake::Hook(event) => self.on_hook(&event),
+            Wake::Report(Report::Hook(event)) => self.on_hook(&event),
+            Wake::Report(Report::Limits { agent, limits }) => {
+                return Ok(self.limits.update(&agent, limits));
+            }
             Wake::Lens(event) => self.on_lens(event),
             Wake::Repo(RepoEvent::Changes(new)) if self.changes.as_ref() == Some(&new) => {
                 return Ok(false);
@@ -934,7 +955,11 @@ impl App {
             Wake::Survey(Finding::Activity {
                 session_id,
                 activity,
-            }) => self.fleet.set_activity(session_id, *activity),
+            }) => {
+                // Only Codex writes them down, and so are they its own.
+                self.limits.update("codex", activity.limits.clone());
+                self.fleet.set_activity(session_id, *activity);
+            }
             Wake::Survey(Finding::Subagents {
                 session_id,
                 subagents,
@@ -1092,7 +1117,7 @@ impl App {
     /// The space the selected session's screen is drawn in.
     fn view(&self) -> Geometry {
         let (cols, rows) = self.terminal_size;
-        let (cols, rows) = layout::screen_size(cols, rows, self.zoomed);
+        let (cols, rows) = layout::screen_size(cols, rows, self.zoomed, self.shell_beside());
         Geometry::new(cols, rows)
     }
 
@@ -1104,6 +1129,16 @@ impl App {
         Geometry::new(cols, rows)
     }
 
+    /// Size everything to where it is drawn, once that has changed.
+    fn fit_all(&mut self) {
+        let view = preview_geometry(self.terminal_size, self.shell_beside());
+        self.fleet.resize_all(view);
+        if self.zoomed && !matches!(self.mode, Mode::Shell) {
+            self.fit_selected();
+        }
+        self.fit_shell();
+    }
+
     fn fit_shell(&mut self) {
         let view = self.shell_view();
         if let Some(shell) = &mut self.shell {
@@ -1113,7 +1148,8 @@ impl App {
 
     /// Type into the shell, starting it if there is none.
     fn open_shell(&mut self, zoomed: bool) {
-        let zoomed = zoomed || layout::shell_strip(self.area()).is_none();
+        // Nor is there a place for it among all the terminals.
+        let zoomed = zoomed || self.wall || layout::shell_pane(self.area()).is_none();
         if self.shell.is_none() {
             let row = self.fleet.selected_row();
             let here = row.and_then(|r| r.cwd).filter(|cwd| cwd.is_dir());
@@ -1135,12 +1171,17 @@ impl App {
             }
         }
         if let Some(shell) = &mut self.shell {
-            // On the whole screen it leaves the timeline where it is.
+            // On the whole screen it leaves the agent as it is.
             shell.visible |= !zoomed;
         }
         self.mode = Mode::Shell;
         self.zoomed = zoomed;
-        self.fit_shell();
+        self.fit_all();
+    }
+
+    fn show_wall(&mut self, wall: bool) {
+        self.wall = wall;
+        self.fit_all();
     }
 
     fn hide_shell(&mut self) {
@@ -1148,6 +1189,7 @@ impl App {
             Some(shell) if shell.visible => {
                 shell.visible = false;
                 shell.back = 0;
+                self.fit_all();
             }
             _ => self.status = Some("the shell is not on screen".into()),
         }
@@ -1253,7 +1295,7 @@ impl App {
         }
         self.mode = Mode::Focus(selection);
         // With no pane beside the fleet, the whole screen is the only place.
-        self.zoomed = zoomed || self.wall || layout::areas(self.area()).terminal.is_none();
+        self.zoomed = zoomed || self.wall || layout::areas(self.area(), false).terminal.is_none();
         self.fit_selected();
     }
 
@@ -1708,7 +1750,7 @@ impl App {
     fn on_fleet_key(&mut self, key: &Key) {
         self.status = None;
         if self.wall {
-            let body = layout::areas(self.area()).body;
+            let body = layout::areas(self.area(), false).body;
             let row = ui::wall::row_length(self, body) as isize;
             match key {
                 Key::Right => return self.fleet.select_step(1),
@@ -1716,7 +1758,7 @@ impl App {
                 Key::Down => return self.fleet.select_step(row),
                 Key::Up => return self.fleet.select_step(-row),
                 Key::Esc => {
-                    self.wall = false;
+                    self.show_wall(false);
                     return;
                 }
                 _ => {}
@@ -1799,13 +1841,13 @@ impl App {
             Command::ZoomShell => self.open_shell(true),
             Command::ScrollUp => self.scroll_page(true),
             Command::ScrollDown => self.scroll_page(false),
-            Command::Wall => self.wall = !self.wall,
+            Command::Wall => self.show_wall(!self.wall),
             Command::Files => self.open_files(0),
             Command::Timeline => self.mode = Mode::Timeline(0),
             Command::Transcript => self.open_transcript(),
             Command::Details => self.mode = Mode::Details,
             Command::Filter => {
-                self.wall = false;
+                self.show_wall(false);
                 self.mode = Mode::Filter;
             }
             Command::Palette => {
@@ -2067,18 +2109,16 @@ impl App {
             view.resize(size);
         }
 
-        self.fleet.resize_all(preview_geometry(size));
         // The pane being typed into may have no room beside the fleet now.
-        if matches!(self.mode, Mode::Focus(_)) && layout::areas(self.area()).terminal.is_none() {
+        if matches!(self.mode, Mode::Focus(_))
+            && layout::areas(self.area(), false).terminal.is_none()
+        {
             self.zoomed = true;
         }
-        if matches!(self.mode, Mode::Shell) && layout::shell_strip(self.area()).is_none() {
+        if matches!(self.mode, Mode::Shell) && layout::shell_pane(self.area()).is_none() {
             self.zoomed = true;
         }
-        if self.zoomed && !matches!(self.mode, Mode::Shell) {
-            self.fit_selected();
-        }
-        self.fit_shell();
+        self.fit_all();
         // Not `Terminal::resize`: it calls `clear`, which queries the cursor
         // position and waits for the reply on stdin — which our own reader
         // owns. See `force_repaint`.
@@ -2090,7 +2130,7 @@ impl App {
 fn bind_hooks(waker: &Sender<Wake>) -> Option<HookServer> {
     let tx = waker.clone();
     let dir = crate::hooks::socket_dir().ok()?;
-    HookServer::bind(&dir, move |event| drop(tx.send(Wake::Hook(event)))).ok()
+    HookServer::bind(&dir, move |report| drop(tx.send(Wake::Report(report)))).ok()
 }
 
 /// Armada's own tmux server, unless tmux is missing or was declined.
@@ -2143,9 +2183,9 @@ fn force_repaint(terminal: &mut Tui) -> io::Result<()> {
 /// Cropping a wider screen into a narrower pane would be unreadable — agents
 /// wrap their output to their own width — so the preview would be useless all
 /// the time in order to avoid a repaint on the occasional deliberate attach.
-pub fn preview_geometry(terminal: (u16, u16)) -> Geometry {
+pub fn preview_geometry(terminal: (u16, u16), shell: bool) -> Geometry {
     let (cols, rows) = terminal;
-    let (cols, rows) = layout::screen_size(cols, rows, false);
+    let (cols, rows) = layout::screen_size(cols, rows, false, shell);
     Geometry::new(cols, rows)
 }
 
@@ -2163,7 +2203,7 @@ mod tests {
     #[test]
     fn preview_geometry_is_smaller_than_the_terminal() {
         // The vessel lives in a pane, not the whole screen.
-        let g = preview_geometry((200, 50));
+        let g = preview_geometry((200, 50), false);
         assert!(g.cols < 200, "preview is narrower than the terminal");
         assert!(g.rows < 50, "preview is shorter than the terminal");
         assert!(g.cols >= Geometry::MIN_AXIS && g.rows >= Geometry::MIN_AXIS);
@@ -2173,7 +2213,7 @@ mod tests {
     fn preview_geometry_stays_valid_on_a_tiny_terminal() {
         // vt100 panics below 2x2, so this must never produce a degenerate grid.
         for size in [(1, 1), (2, 2), (10, 3), (0, 0)] {
-            let g = preview_geometry(size);
+            let g = preview_geometry(size, true);
             assert!(
                 g.cols >= Geometry::MIN_AXIS && g.rows >= Geometry::MIN_AXIS,
                 "{size:?}"

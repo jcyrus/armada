@@ -6,10 +6,31 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use armada_adapter::activity::tool_target;
+use armada_adapter::activity::{Limit, tool_target};
 
 /// How long a connected hook may take to say something.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Anything an agent reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Report {
+    Hook(HookEvent),
+    /// How much of its subscription is used up, from its status line.
+    Limits {
+        agent: String,
+        limits: Vec<Limit>,
+    },
+}
+
+impl Report {
+    fn parse(value: &serde_json::Value) -> Option<Self> {
+        let Some(agent) = string_field(value, "limits_of") else {
+            return HookEvent::parse(value).map(Self::Hook);
+        };
+        let limits = armada_adapter::limits::read(&agent, value.get("limits")?);
+        (!limits.is_empty()).then_some(Self::Limits { agent, limits })
+    }
+}
 
 /// A hook event from a supervised session.
 ///
@@ -164,11 +185,11 @@ pub struct HookServer {
 }
 
 impl HookServer {
-    /// Listen on the well-known path in `dir`, calling `deliver` per event from
+    /// Listen on the well-known path in `dir`, calling `deliver` per report from
     /// a connection thread.
     pub fn bind(
         dir: &Path,
-        deliver: impl Fn(HookEvent) + Send + Sync + 'static,
+        deliver: impl Fn(Report) + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
         std::fs::create_dir_all(dir)?;
         // Events carry commands and messages, so only this user may connect or
@@ -251,7 +272,7 @@ pub fn socket_dir() -> std::io::Result<PathBuf> {
     Ok(PathBuf::from(format!("/tmp/armada-{uid}")))
 }
 
-type Deliver = dyn Fn(HookEvent) + Send + Sync;
+type Deliver = dyn Fn(Report) + Send + Sync;
 
 fn accept_loop(listener: UnixListener, deliver: Arc<Deliver>) {
     for stream in listener.incoming() {
@@ -269,14 +290,14 @@ fn accept_loop(listener: UnixListener, deliver: Arc<Deliver>) {
     }
 }
 
-fn read_event(stream: &UnixStream) -> Option<HookEvent> {
+fn read_event(stream: &UnixStream) -> Option<Report> {
     // A peer that connects and says nothing must not hold a thread for ever.
     // Refused by macOS if it has already hung up, as the shim does once it has
     // spoken. Then there is no waiting to limit, and still an event to read.
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).ok()?;
-    HookEvent::parse(&serde_json::from_str(line.trim()).ok()?)
+    Report::parse(&serde_json::from_str(line.trim()).ok()?)
 }
 
 #[cfg(test)]
@@ -286,6 +307,19 @@ mod tests {
 
     fn parse(v: serde_json::Value) -> Option<HookEvent> {
         HookEvent::parse(&v)
+    }
+
+    #[test]
+    fn limits_are_told_apart_from_events() {
+        let said = json!({"limits_of": "claude", "limits": {"five_hour": {"used_percentage": 16}}});
+        let Some(Report::Limits { agent, limits }) = Report::parse(&said) else {
+            panic!("not limits");
+        };
+        assert_eq!((&*agent, limits[0].used_percent), ("claude", 16));
+        assert!(parse(said).is_none(), "an older cockpit ignores them");
+        assert!(Report::parse(&json!({"limits_of": "claude", "limits": {}})).is_none());
+        let event = json!({"session_id": "a", "hook_event_name": "Stop"});
+        assert!(matches!(Report::parse(&event), Some(Report::Hook(_))));
     }
 
     #[test]

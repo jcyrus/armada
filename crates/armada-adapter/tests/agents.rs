@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use armada_adapter::activity::{Activity, Phase};
 use armada_adapter::transcript::TranscriptReader;
@@ -53,7 +53,7 @@ fn a_codex_rollout_is_found_and_read() {
             r#"{"timestamp":"t","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"b"}}}"#,
             r#"{"timestamp":"t","type":"event_msg","payload":{"type":"item_completed","item":{"type":"McpToolCall","server":"github","tool":"get_pr"}}}"#,
             r#"{"timestamp":"t","type":"token_usage_record","payload":{"usage":{"input_tokens":1000,"cached_input_tokens":900,"cache_write_input_tokens":0,"output_tokens":50,"total_tokens":1050}}}"#,
-            r#"{"timestamp":"t","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":1050},"model_context_window":258400},"rate_limits":{"primary":{"used_percent":36.4,"window_minutes":300},"secondary":{"used_percent":91.0,"window_minutes":10080}}}}"#,
+            r#"{"timestamp":"t","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":1050},"model_context_window":258400},"rate_limits":{"primary":{"used_percent":36.4,"window_minutes":300,"resets_at":1798661586},"secondary":{"used_percent":91.0,"window_minutes":10080}}}}"#,
             r#"{"timestamp":"t","type":"event_msg","payload":{"type":"task_complete","turn_id":"1"}}"#,
         ],
     );
@@ -75,10 +75,10 @@ fn a_codex_rollout_is_found_and_read() {
     let limits: Vec<_> = activity
         .limits
         .iter()
-        .map(|l| (l.window, l.used_percent))
+        .map(|l| (l.name.as_str(), l.used_percent, l.resets_at))
         .collect();
-    let hour = Duration::from_secs(3600);
-    assert_eq!(limits, [(hour * 5, 36), (hour * 168, 91)]);
+    let resets_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_661_586);
+    assert_eq!(limits, [("5h", 36, Some(resets_at)), ("7d", 91, None)]);
     assert_eq!(activity.phase, Some(Phase::Idle));
 
     let thread = codex::Rollouts::new(&dir.0).thread(THREAD, 7).unwrap();

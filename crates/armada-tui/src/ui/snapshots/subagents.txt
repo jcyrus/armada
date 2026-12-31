@@ -38,11 +38,11 @@
                                                 │                                                                                                                                             │  D   src/old.rs                  +0 -90
                                                 │                                                                                                                                             │  ?   notes/
   + new session n                               ╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-─ TIMELINE ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-    now ● reef                         claude  wants to use Bash: cargo test
-     3m ⚠ harbour                      codex   force-push: git push --force
-    12m ✓ lagoon                       agy     All 12 tests pass.
-     1h + harbour                      codex   started
-
-
+─ TIMELINE ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── USAGE ────────────────────────────────────────────────────────────────────────────────────────
+    now ● reef                        claude  wants to use Bash: cargo test                                                                 ⡠⠒⠊⠉⣿⣷⣶⣄   claude              ⣠⡒⠊⠉⣿⣷⣶⣄   codex               ⡠⠒⠊⠉⣿⣷⣶⣄   agy
+     3m ⚠ harbour                     codex   force-push: git push --force                                                                ⢠⠊    ⣿⣿⣿⣿⣷⡄ 5h            34% ⢠⣾⣿⣷⡄ ⣿⣿⣿⣿⣷⡄ 7d            91% ⢠⠊    ⣿⣿⣿⣿⣷⡄ gemini 7d     25%
+    12m ✓ lagoon                      agy     All 12 tests pass.                                                                          ⡎     ⣿⣿⣿⣿⣿⣷ resets in 4h      ⣾⣿⣿⣿⣿⣄⣿⣿⣿⣿⣿⣷ resets in 2d      ⡎     ⣿⣿⣿⣿⣿⣷ resets in 4d
+     1h + harbour                     codex   started                                                                                     ⢇     ⠈⠛⠿⣿⣿⡿ 7d             2% ⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿ 5h            16% ⢇          ⡸ gemini 5h      0%
+                                                                                                                                          ⠘⢄       ⠈⡹⠃ resets in 6d      ⠘⢿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠃ resets in 2h      ⠘⢄        ⡠⠃ resets in 5h
+                                                                                                                                            ⠑⠤⢄⣀⣀⡠⠤⠊                       ⠙⠿⢿⣿⣿⡿⠿⠋                       ⠑⠤⢄⣀⣀⡠⠤⠊
  ⏎ type   z zoom   n new   g needs you   ? help   q quit   w wall   f files   s shell   t timeline   / filter   ^P find

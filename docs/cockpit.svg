@@ -175,32 +175,86 @@
 <text x="304" y="574" textLength="832" fill="#33404e">╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯</text>
 <text x="0" y="591" textLength="8" fill="#33404e">─</text>
 <text x="16" y="591" textLength="64" fill="#6b849e">TIMELINE</text>
-<text x="88" y="591" textLength="1384" fill="#33404e">─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="88" y="591" textLength="624" fill="#33404e">──────────────────────────────────────────────────────────────────────────────</text>
+<text x="720" y="591" textLength="40" fill="#6b849e">USAGE</text>
+<text x="768" y="591" textLength="704" fill="#33404e">────────────────────────────────────────────────────────────────────────────────────────</text>
 <text x="32" y="608" textLength="24" fill="#6b849e">now</text>
 <text x="64" y="608" textLength="8" fill="#ffb547" font-weight="700">●</text>
 <text x="80" y="608" textLength="88" fill="#dce8f2" font-weight="700">tide-tables</text>
-<text x="312" y="608" textLength="48" fill="#ec8f84">claude</text>
-<text x="376" y="608" textLength="328" fill="#ffb547" font-weight="700">wants to use Bash: cargo test --workspace</text>
+<text x="224" y="608" textLength="48" fill="#ec8f84">claude</text>
+<text x="288" y="608" textLength="328" fill="#ffb547" font-weight="700">wants to use Bash: cargo test --workspace</text>
+<text x="728" y="608" textLength="32" fill="#33404e">⡠⠒⠊⠉</text>
+<text x="760" y="608" textLength="32" fill="#ec8f84">⣿⣷⣶⣄</text>
+<text x="816" y="608" textLength="48" fill="#dce8f2" font-weight="700">claude</text>
+<text x="976" y="608" textLength="16" fill="#f06a6f">⣠⡒</text>
+<text x="992" y="608" textLength="16" fill="#33404e">⠊⠉</text>
+<text x="1008" y="608" textLength="32" fill="#f06a6f">⣿⣷⣶⣄</text>
+<text x="1064" y="608" textLength="40" fill="#dce8f2" font-weight="700">codex</text>
+<text x="1224" y="608" textLength="32" fill="#33404e">⡠⠒⠊⠉</text>
+<text x="1256" y="608" textLength="32" fill="#9aa5ff">⣿⣷⣶⣄</text>
+<text x="1312" y="608" textLength="24" fill="#dce8f2" font-weight="700">agy</text>
 <text x="40" y="625" textLength="16" fill="#6b849e">2m</text>
 <text x="64" y="625" textLength="8" fill="#ffb547" font-weight="700">●</text>
 <text x="80" y="625" textLength="80" fill="#dce8f2" font-weight="700">lighthouse</text>
-<text x="312" y="625" textLength="24" fill="#9aa5ff">agy</text>
-<text x="376" y="625" textLength="136" fill="#ffb547" font-weight="700">Run this command?</text>
+<text x="224" y="625" textLength="24" fill="#9aa5ff">agy</text>
+<text x="288" y="625" textLength="136" fill="#ffb547" font-weight="700">Run this command?</text>
+<text x="712" y="625" textLength="16" fill="#33404e">⢠⠊</text>
+<text x="760" y="625" textLength="48" fill="#ec8f84">⣿⣿⣿⣿⣷⡄</text>
+<text x="816" y="625" textLength="16" fill="#9fb4c8">5h</text>
+<text x="928" y="625" textLength="24" fill="#ec8f84">62%</text>
+<text x="960" y="625" textLength="40" fill="#f06a6f">⢠⣾⣿⣷⡄</text>
+<text x="1008" y="625" textLength="48" fill="#f06a6f">⣿⣿⣿⣿⣷⡄</text>
+<text x="1064" y="625" textLength="16" fill="#9fb4c8">7d</text>
+<text x="1176" y="625" textLength="24" fill="#f06a6f">91%</text>
+<text x="1208" y="625" textLength="16" fill="#33404e">⢠⠊</text>
+<text x="1256" y="625" textLength="48" fill="#9aa5ff">⣿⣿⣿⣿⣷⡄</text>
+<text x="1312" y="625" textLength="72" fill="#9fb4c8">gemini 7d</text>
+<text x="1424" y="625" textLength="24" fill="#9aa5ff">25%</text>
 <text x="40" y="642" textLength="16" fill="#6b849e">7m</text>
 <text x="64" y="642" textLength="8" fill="#f06a6f">⚠</text>
 <text x="80" y="642" textLength="88" fill="#dce8f2" font-weight="700">harbour-api</text>
-<text x="312" y="642" textLength="40" fill="#86d17a">codex</text>
-<text x="376" y="642" textLength="248" fill="#f06a6f">sql-drop: drop index berth_tide</text>
+<text x="224" y="642" textLength="40" fill="#86d17a">codex</text>
+<text x="288" y="642" textLength="248" fill="#f06a6f">sql-drop: drop index berth_tide</text>
+<text x="712" y="642" textLength="8" fill="#33404e">⡎</text>
+<text x="760" y="642" textLength="48" fill="#ec8f84">⣿⣿⣿⣿⣿⣷</text>
+<text x="816" y="642" textLength="96" fill="#6b849e">resets in 2h</text>
+<text x="960" y="642" textLength="96" fill="#f06a6f">⣾⣿⣿⣿⣿⣄⣿⣿⣿⣿⣿⣷</text>
+<text x="1064" y="642" textLength="96" fill="#6b849e">resets in 2d</text>
+<text x="1208" y="642" textLength="8" fill="#33404e">⡎</text>
+<text x="1256" y="642" textLength="48" fill="#9aa5ff">⣿⣿⣿⣿⣿⣷</text>
+<text x="1312" y="642" textLength="96" fill="#6b849e">resets in 4d</text>
 <text x="32" y="659" textLength="24" fill="#6b849e">18m</text>
 <text x="64" y="659" textLength="8" fill="#86d17a">✓</text>
 <text x="80" y="659" textLength="64" fill="#dce8f2" font-weight="700">moorings</text>
-<text x="312" y="659" textLength="40" fill="#86d17a">codex</text>
-<text x="376" y="659" textLength="184" fill="#9fb4c8">Wrote docs/moorings.md.</text>
+<text x="224" y="659" textLength="40" fill="#86d17a">codex</text>
+<text x="288" y="659" textLength="184" fill="#9fb4c8">Wrote docs/moorings.md.</text>
+<text x="712" y="659" textLength="8" fill="#33404e">⢇</text>
+<text x="744" y="659" textLength="64" fill="#ec8f84">⢀⣴⣿⣿⣿⣿⣿⡿</text>
+<text x="816" y="659" textLength="16" fill="#9fb4c8">7d</text>
+<text x="928" y="659" textLength="24" fill="#ec8f84">38%</text>
+<text x="960" y="659" textLength="96" fill="#f06a6f">⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿</text>
+<text x="1064" y="659" textLength="16" fill="#9fb4c8">5h</text>
+<text x="1176" y="659" textLength="24" fill="#86d17a">17%</text>
+<text x="1208" y="659" textLength="8" fill="#33404e">⢇</text>
+<text x="1296" y="659" textLength="8" fill="#33404e">⡸</text>
+<text x="1312" y="659" textLength="72" fill="#9fb4c8">gemini 5h</text>
+<text x="1432" y="659" textLength="16" fill="#9aa5ff">8%</text>
 <text x="32" y="676" textLength="24" fill="#6b849e">31m</text>
 <text x="64" y="676" textLength="8" fill="#86d17a">✓</text>
 <text x="80" y="676" textLength="80" fill="#dce8f2" font-weight="700">chart-room</text>
-<text x="312" y="676" textLength="24" fill="#9aa5ff">agy</text>
-<text x="376" y="676" textLength="192" fill="#9fb4c8">All 214 charts imported.</text>
+<text x="224" y="676" textLength="24" fill="#9aa5ff">agy</text>
+<text x="288" y="676" textLength="192" fill="#9fb4c8">All 214 charts imported.</text>
+<text x="712" y="676" textLength="16" fill="#33404e">⠘⢄</text>
+<text x="728" y="676" textLength="80" fill="#ec8f84">⢀⣴⣿⣿⣿⣿⣿⣿⡿⠃</text>
+<text x="816" y="676" textLength="96" fill="#6b849e">resets in 4d</text>
+<text x="960" y="676" textLength="96" fill="#f06a6f">⠘⢿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠃</text>
+<text x="1064" y="676" textLength="96" fill="#6b849e">resets in 4h</text>
+<text x="1208" y="676" textLength="16" fill="#33404e">⠘⢄</text>
+<text x="1288" y="676" textLength="16" fill="#33404e">⡠⠃</text>
+<text x="1312" y="676" textLength="96" fill="#6b849e">resets in 3h</text>
+<text x="728" y="693" textLength="64" fill="#ec8f84">⠙⠿⢿⣿⣿⡿⠿⠋</text>
+<text x="976" y="693" textLength="64" fill="#f06a6f">⠙⠿⢿⣿⣿⡿⠿⠋</text>
+<text x="1224" y="693" textLength="64" fill="#33404e">⠑⠤⢄⣀⣀⡠⠤⠊</text>
 <text x="8" y="710" textLength="8" fill="#3fd0c4">⏎</text>
 <text x="24" y="710" textLength="32" fill="#6b849e">type</text>
 <text x="80" y="710" textLength="8" fill="#3fd0c4">z</text>

@@ -38,11 +38,11 @@
                                   │                                                                              │
                                   │                                                                              │
   + new session n                 ╰──────────────────────────────────────────────────────────────────────────────╯
-─ TIMELINE ───────────────────────────────────────────────────────────────────────────────────────────────────────
-    now ● reef                   claude  wants to use Bash: cargo test
-     3m ⚠ harbour                codex   force-push: git push --force
-    12m ✓ lagoon                 agy     All 12 tests pass.
-     1h + harbour                codex   started
+─ TIMELINE ──────────────────────────────────────────────────────────── USAGE ────────────────────────────────────
+    now ● reef          claude  wants to use Bash: cargo test           claude 5h 34% 4h  7d 2% 6d
+     3m ⚠ harbour       codex   force-push: git push --force            codex  7d 91% 2d  5h 16% 2h
+    12m ✓ lagoon        agy     All 12 tests pass.                      agy    gemini 7d 25% 4d  gemini 5h 0% 5h
+     1h + harbour       codex   started
 
 
  type to filter   ⏎ start   Esc cancel   ↑↓ directory   ←→ agent   Tab complete a path, edit command

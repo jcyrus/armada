@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Usage of your subscriptions:** beside the timeline, how much of the limits of
+  Claude Code, Codex and Antigravity is used, and when they start afresh. For
+  Claude Code and Antigravity, run `armada hooks install` again: they only tell
+  their status line, so Armada puts itself in front of the command that draws it.
+  Yours is still drawn, and `armada hooks remove` puts it back.
+
+### Changed
+
+- The shell opens below the selected agent rather than in the timeline's place.
+
 ## [0.2.0] - 2026-12-25
 
 ### Added

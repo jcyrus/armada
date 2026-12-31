@@ -161,12 +161,7 @@ fn describe<'a>(app: &App, row: &Row<'a>, width: usize, told: Option<bool>) -> V
         None => {}
     }
     for limit in &activity.limits {
-        let hours = limit.window.as_secs() / 3600;
-        let name = if hours < 48 {
-            format!("{hours}h limit")
-        } else {
-            format!("{}d limit", hours / 24)
-        };
+        let name = format!("{} limit", limit.name);
         lines.push(gauge(theme, label(&name), limit.used_percent.into(), room));
     }
     lines.push(Line::from(vec![
