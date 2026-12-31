@@ -24,11 +24,11 @@
                                   │                                                                              │
                                   │                                                                              │
                                   │                                                                              │
-                                  │                                                                              │
-                                  │                                                                              │
-                                  │                                                                              │
-                                  │                                                                              │
-                                  │                                                                              │
+                                  ╰──────────────────────────────────────────────────────────────────────────────╯
+                                  ╭ SHELL ─────────────────────────────────────────────────────────────── typing ╮
+                                  │~/reef % git status --short                                                   │
+                                  │ M src/ui/mod.rs                                                              │
+                                  │~/reef %                                                                      │
                                   │                                                                              │
                                   │                                                                              │
                                   │                                                                              │
@@ -38,11 +38,11 @@
                                   │                                                                              │
                                   │                                                                              │
   + new session n                 ╰──────────────────────────────────────────────────────────────────────────────╯
-─ SHELL ────────────────────────────────────────────────────────────────────────────────────────────────── typing
- ~/reef % git status --short
-  M src/ui/mod.rs
- ~/reef %
-
+─ TIMELINE ───────────────────────────────────────────────────────────────────────────────────────────────────────
+    now ● reef                   claude  wants to use Bash: cargo test
+     3m ⚠ harbour                codex   force-push: git push --force
+    12m ✓ lagoon                 agy     All 12 tests pass.
+     1h + harbour                codex   started
 
 
  ^] back to the fleet   ^\ next that needs you   ⇧PgUp ⇧PgDn scroll   drag copy

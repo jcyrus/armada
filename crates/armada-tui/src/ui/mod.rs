@@ -77,7 +77,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         return;
     }
 
-    let at = areas(area);
+    let at = areas(area, app.shell_beside());
     draw_header(frame, at.header, app);
     match app.mode() {
         Mode::Files(files) => files::draw(frame, at.body, app, files),
@@ -88,7 +88,6 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if let Some(strip) = at.timeline {
         match app.mode() {
             Mode::Timeline(_) => draw_hint(frame, strip, app),
-            _ if app.shell_in_strip() => draw_shell(frame, strip, app),
             _ => timeline::draw(frame, strip, app, None),
         }
     }
@@ -101,6 +100,9 @@ fn draw_cockpit(frame: &mut Frame, at: &Areas, app: &App) {
     if let Some(area) = at.terminal {
         draw_selected(frame, area, app);
     }
+    if let Some(area) = at.shell {
+        draw_shell(frame, area, app);
+    }
     if let Some(area) = at.details {
         let row = app.fleet().selected_row();
         let told = row.is_some_and(|row| fleet::tells_all(at.fleet, app, &row));
@@ -110,7 +112,7 @@ fn draw_cockpit(frame: &mut Frame, at: &Areas, app: &App) {
 
 /// How many lines of a diff a screen this size shows.
 pub fn files_page(screen: Rect) -> usize {
-    files::page(areas(screen).body)
+    files::page(areas(screen, false).body)
 }
 
 /// What is at this place on a screen this size.
@@ -121,14 +123,14 @@ pub fn hit(app: &App, screen: Rect, place: Position) -> Option<Hit> {
             _ => Hit::Terminal,
         });
     }
-    let at = areas(screen);
+    let at = areas(screen, app.shell_beside());
     let on_strip = at.timeline.is_some_and(|strip| strip.contains(place));
     match app.mode() {
         Mode::Files(files) => files::hit(at.body, app, files, place),
         Mode::Timeline(selected) => timeline::hit(at.body, app, Some(*selected), place),
-        _ if on_strip && app.shell_in_strip() => Some(Hit::Shell),
         _ if on_strip => timeline::hit(at.timeline?, app, None, place),
         _ if app.in_wall() => wall::hit(at.body, app, place).map(Hit::Session),
+        _ if at.shell.is_some_and(|s| s.contains(place)) => Some(Hit::Shell),
         _ if at.terminal.is_some_and(|t| t.contains(place)) => Some(Hit::Terminal),
         _ if at.details.is_some_and(|d| d.contains(place)) => {
             details::hit(at.details?, app, place).map(Hit::File)
@@ -144,14 +146,12 @@ pub fn screen_area(app: &App, screen: Rect, source: &Source) -> Option<Rect> {
         let shown = shell == matches!(app.mode(), Mode::Shell);
         return shown.then(|| below_bar(screen));
     }
-    if shell {
-        let strip = layout::shell_strip(screen).filter(|_| app.shell_in_strip());
-        return strip.map(layout::strip_inside);
-    }
+    let at = areas(screen, app.shell_beside());
     match app.mode() {
         Mode::Files(_) | Mode::Timeline(_) => None,
         _ if app.in_wall() => None,
-        _ => areas(screen).terminal.map(inside),
+        _ if shell => at.shell.map(inside),
+        _ => at.terminal.map(inside),
     }
 }
 
@@ -477,22 +477,21 @@ fn typing_state(theme: &Theme, back: usize, typing: bool) -> Option<Line<'static
     typing.then(|| Line::styled(" typing ", theme.badge()))
 }
 
-/// The operator's shell, in the timeline's place.
+/// The operator's shell, below the selected session.
 fn draw_shell(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme();
     let Some((grid, back)) = app.shell_screen() else {
         return;
     };
     let typing = matches!(app.mode(), Mode::Shell);
-    let mut block = ruled(theme, heading(theme, "SHELL", typing), typing);
+    let mut block = pane(theme, heading(theme, "SHELL", typing), typing);
     if let Some(state) = typing_state(theme, back, typing) {
         block = block.title(state.right_aligned());
     }
     frame.render_widget(block, area);
-    let inner = layout::strip_inside(area);
     draw_grid(
         frame,
-        inner,
+        inside(area),
         app,
         &Source::Shell,
         &grid,

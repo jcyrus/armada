@@ -17,7 +17,7 @@ pub struct Shell {
     client: Vessel,
     pub grid: SharedGrid,
     server: Option<Server>,
-    /// Whether it has the timeline's place.
+    /// Whether it is wanted below the selected session.
     pub visible: bool,
     /// Lines scrolled back from its live screen.
     pub back: usize,

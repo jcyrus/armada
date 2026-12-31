@@ -53,7 +53,7 @@ impl Sandbox {
         self.cockpit_of(tmux, ROWS)
     }
 
-    /// One with room for the timeline, and so for the shell.
+    /// One with room for the timeline, and for the shell below an agent.
     fn tall_cockpit(&self) -> Cockpit {
         self.cockpit_of(&self.tmux, 40)
     }
@@ -336,11 +336,11 @@ fn the_shell_is_typed_into_put_away_and_outlives_the_cockpit() {
     c.keys(b"s");
     c.expect("goes to your shell");
     c.expect("SHELL");
-    c.expect_gone("TIMELINE");
-    // `q` is the shell's, `tmux` is not Armada's, and it has the strip's size.
+    c.expect("TIMELINE");
+    // `q` is the shell's, `tmux` is not Armada's, and it has its pane's size.
     c.keys(b"echo q-$((40+2)) ${TMUX##*/}; stty size\r");
     c.expect("q-42 user.sock,1,0");
-    c.expect(&format!("6 {}", COLS - 2));
+    c.expect(&format!("8 {}", COLS - 36));
     assert!(
         c.grid.contents().contains("No agents yet"),
         "it is no agent"
@@ -350,7 +350,7 @@ fn the_shell_is_typed_into_put_away_and_outlives_the_cockpit() {
     c.expect("? help");
     c.expect("q-42 user.sock");
     c.keys(b"S");
-    c.expect("TIMELINE");
+    c.expect_gone("SHELL");
     c.expect_gone("q-42");
     c.keys(b"Z");
     c.expect("q-42 user.sock");
@@ -359,6 +359,7 @@ fn the_shell_is_typed_into_put_away_and_outlives_the_cockpit() {
     c.expect(&format!("39 {COLS}"));
     c.keys(STEP_OUT);
     c.expect("TIMELINE");
+    c.expect_gone("q-42");
     c.quits();
 
     let mut c = sandbox.tall_cockpit();
@@ -369,15 +370,34 @@ fn the_shell_is_typed_into_put_away_and_outlives_the_cockpit() {
     // Not 140, which the command itself has in it.
     c.expect("139");
     c.expect_gone("112");
-    for _ in 0..8 {
+    for _ in 0..7 {
         c.keys(b"\x1b[5;2~");
     }
     c.expect("112");
-    c.expect("24 lines back");
+    c.expect("28 lines back");
     c.keys(b"exit\r");
     c.expect("the shell has ended");
     c.expect("TIMELINE");
     assert_eq!(sandbox.own_tmux(&["list-sessions"]), "");
+    c.quits();
+}
+
+#[test]
+fn an_agent_makes_room_for_the_shell_and_gets_it_back() {
+    let sandbox = Sandbox::new();
+    let mut c = sandbox.tall_cockpit();
+    c.start("sh");
+    // Over and over, as tmux takes a moment to pass a new size on.
+    c.keys(b"\rwhile sleep 0.1; do clear; stty size; done\r");
+    c.expect(&format!("29 {}", COLS - 36));
+    c.keys(STEP_OUT);
+    c.keys(b"s");
+    c.expect("goes to your shell");
+    c.expect(&format!("19 {}", COLS - 36));
+    c.keys(STEP_OUT);
+    c.keys(b"S");
+    c.expect_gone("SHELL");
+    c.expect(&format!("29 {}", COLS - 36));
     c.quits();
 }
 
@@ -398,7 +418,7 @@ fn an_agent_in_the_shell_is_listed_and_leads_there() {
     c.expect("This one runs in your shell");
     c.keys(STEP_OUT);
     c.keys(b"S");
-    c.expect("TIMELINE");
+    c.expect_gone("SHELL");
     c.keys(b"\r");
     c.expect("goes to your shell");
 }

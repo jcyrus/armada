@@ -15,6 +15,10 @@ const ROOMY: u16 = 220;
 const TIMELINE_FROM: u16 = 36;
 
 const TIMELINE_ROWS: u16 = 7;
+/// From this many rows an agent's pane can spare some for the shell.
+const SHARED_FROM: u16 = 20;
+/// The fewest rows the shell is given, with its border.
+const SHELL_ROWS: u16 = 8;
 const DETAILS_COLS: u16 = 42;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,11 +29,14 @@ pub struct Areas {
     pub fleet: Rect,
     /// `None` when a session is only ever shown on the whole screen.
     pub terminal: Option<Rect>,
+    /// The shell, below the agent, while it is wanted there and has the room.
+    pub shell: Option<Rect>,
     pub details: Option<Rect>,
     pub timeline: Option<Rect>,
 }
 
-pub fn areas(area: Rect) -> Areas {
+/// With `shell`, the selected agent shares its place with the shell.
+pub fn areas(area: Rect, shell: bool) -> Areas {
     let timeline_rows = if area.height >= TIMELINE_FROM {
         TIMELINE_ROWS
     } else {
@@ -49,6 +56,7 @@ pub fn areas(area: Rect) -> Areas {
         footer,
         fleet: body,
         terminal: None,
+        shell: None,
         details: None,
         timeline: (timeline_rows > 0).then_some(timeline),
     };
@@ -73,6 +81,13 @@ pub fn areas(area: Rect) -> Areas {
     .areas(body);
     areas.fleet = fleet;
     areas.terminal = Some(terminal);
+    if shell && terminal.height >= SHARED_FROM {
+        let rows = (terminal.height / 3).max(SHELL_ROWS);
+        let [agent, below] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(rows)]).areas(terminal);
+        areas.terminal = Some(agent);
+        areas.shell = Some(below);
+    }
     areas.details = (details_cols > 0).then_some(details);
     areas
 }
@@ -97,11 +112,12 @@ pub fn padded(pane: Rect) -> Rect {
     pane.inner(ratatui::layout::Margin::new(2, 1))
 }
 
-/// Columns and rows an agent's terminal has, beside the fleet or `zoomed`.
+/// Columns and rows an agent's terminal has, beside the fleet or `zoomed`, and
+/// with the `shell` below it or not.
 ///
 /// Armada sizes its own agents to this, so their screens are drawn one to one.
-pub fn screen_size(cols: u16, rows: u16, zoomed: bool) -> (u16, u16) {
-    let size = match areas(Rect::new(0, 0, cols, rows)).terminal {
+pub fn screen_size(cols: u16, rows: u16, zoomed: bool, shell: bool) -> (u16, u16) {
+    let size = match areas(Rect::new(0, 0, cols, rows), shell).terminal {
         Some(pane) if !zoomed => {
             let inner = inside(pane);
             (inner.width, inner.height)
@@ -112,17 +128,17 @@ pub fn screen_size(cols: u16, rows: u16, zoomed: bool) -> (u16, u16) {
     (size.0.max(2), size.1.max(2))
 }
 
-/// Where the shell is drawn in the timeline's place, if there is room for that.
+/// Where the shell is drawn below the agent, if there is room for that.
 /// Otherwise it is only ever on the whole screen.
-pub fn shell_strip(area: Rect) -> Option<Rect> {
-    areas(area).timeline.filter(|_| area.width >= TWO_PANES)
+pub fn shell_pane(area: Rect) -> Option<Rect> {
+    areas(area, true).shell
 }
 
-/// Columns and rows the shell has, in the timeline's place or `zoomed`.
+/// Columns and rows the shell has, below the agent or `zoomed`.
 pub fn shell_size(cols: u16, rows: u16, zoomed: bool) -> (u16, u16) {
-    let size = match shell_strip(Rect::new(0, 0, cols, rows)) {
-        Some(strip) if !zoomed => {
-            let inner = strip_inside(strip);
+    let size = match shell_pane(Rect::new(0, 0, cols, rows)) {
+        Some(pane) if !zoomed => {
+            let inner = inside(pane);
             (inner.width, inner.height)
         }
         _ => (cols, rows.saturating_sub(1)),
@@ -153,7 +169,7 @@ mod tests {
     use super::*;
 
     fn at(cols: u16, rows: u16) -> Areas {
-        areas(Rect::new(0, 0, cols, rows))
+        areas(Rect::new(0, 0, cols, rows), false)
     }
 
     #[test]
@@ -173,19 +189,40 @@ mod tests {
         for cols in [0, 1, 4, 89, 90, 180, 400] {
             for rows in [0, 1, 3, 35, 36, 200] {
                 for zoomed in [false, true] {
-                    let (c, r) = screen_size(cols, rows, zoomed);
-                    assert!(c >= 2 && r >= 2, "{cols}x{rows} gave {c}x{r}");
+                    for shell in [false, true] {
+                        let (c, r) = screen_size(cols, rows, zoomed, shell);
+                        assert!(c >= 2 && r >= 2, "{cols}x{rows} gave {c}x{r}");
+                    }
                     let (c, r) = shell_size(cols, rows, zoomed);
                     assert!(c >= 2 && r >= 2, "{cols}x{rows} gave {c}x{r}");
                 }
             }
         }
-        assert_eq!(screen_size(114, 48, true), (114, 47));
-        assert_eq!(screen_size(114, 48, false), (78, 37));
-        assert_eq!(screen_size(80, 24, false), (80, 23));
-        assert_eq!(shell_size(114, 48, false), (112, 6));
+        assert_eq!(screen_size(114, 48, true, true), (114, 47));
+        assert_eq!(screen_size(114, 48, false, false), (78, 37));
+        assert_eq!(screen_size(114, 48, false, true), (78, 24));
+        assert_eq!(screen_size(80, 24, false, true), (80, 23));
+        assert_eq!(shell_size(114, 48, false), (78, 11));
         assert_eq!(shell_size(114, 48, true), (114, 47));
         assert_eq!(shell_size(80, 48, false), (80, 47));
+    }
+
+    #[test]
+    fn the_shell_only_takes_from_the_agent() {
+        for (cols, rows) in [(90, 22), (114, 48), (233, 48), (400, 200)] {
+            let (without, with) = (at(cols, rows), areas(Rect::new(0, 0, cols, rows), true));
+            let (agent, shell) = (with.terminal.unwrap(), with.shell.unwrap());
+            assert_eq!(agent.union(shell), without.terminal.unwrap());
+            assert!(!agent.intersects(shell) && agent.height > shell.height);
+            let rest = Areas {
+                terminal: without.terminal,
+                shell: None,
+                ..with
+            };
+            assert_eq!(rest, without);
+        }
+        assert!(shell_pane(Rect::new(0, 0, 90, 21)).is_none());
+        assert!(shell_pane(Rect::new(0, 0, 89, 48)).is_none());
     }
 
     #[test]

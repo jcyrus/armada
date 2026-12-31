@@ -83,9 +83,9 @@ KEYS, unless config.toml says otherwise:
               Ctrl-\\ goes on to the next session waiting on you
     z         the same, with the whole screen
     PgUp/PgDn scroll back (with Shift while typing into a session)
-    s         type into a shell of your own, in the timeline's place; it keeps
-              running when Armada quits
-    S         put the shell away, for the timeline
+    s         type into a shell of your own, below the selected session; it
+              keeps running when Armada quits
+    S         put the shell away
     Z         the shell on the whole screen
     g         jump to the next session waiting on you
     w         watch every terminal at once
